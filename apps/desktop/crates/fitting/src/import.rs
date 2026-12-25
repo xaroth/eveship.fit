@@ -19,7 +19,7 @@ impl fmt::Display for ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Killmail => f.write_str("Killmail links are not supported yet"),
-            Self::Invalid(reason) => write!(f, "Cannot read this fit: {reason}"),
+            Self::Invalid(reason) => f.write_str(reason),
         }
     }
 }

@@ -1,152 +1,235 @@
-//! The layout that looks like EVE's fitting window.
+//! The layout that looks like EVE's fitting window, as the website has it.
 
+mod augmentations;
+mod bay;
+pub mod browser;
+mod corners;
+mod dragged;
+mod save;
+mod services;
+mod slot;
 mod statistics;
 mod wheel;
 
-use std::sync::Arc;
+use gpui::{
+    Anchor, AnyElement, Context, Div, Entity, IntoElement, Pixels, Point, Window, anchored, deferred, div, point,
+    prelude::*, px, relative, rgb,
+};
 
-use assets::Assets;
-use fitting::Simulation;
-use fitting::format::{Rounding, number};
-use gpui::{Context, Div, Entity, IntoElement, SharedString, Stateful, Window, div, prelude::*, px, relative, rgb};
-
-use crate::{root::Paste, session::Session, textures::Textures, theme};
+use crate::{
+    data::Loading,
+    layout::Shared,
+    root::SIZE,
+    theme,
+    ui::{bubble, texture, u},
+};
+use augmentations::Augmentations;
+use browser::Browser;
+use corners::Corners;
+use services::Services;
 use statistics::Statistics;
 use wheel::Wheel;
 
-const HEADER: f32 = 40.0;
-const PADDING: f32 = 12.0;
+/// Where the wheel is in the window, in EVE's pixels.
+const WHEEL: (f32, f32) = (468.0, 29.0);
 
 pub struct Ingame {
-    session: Entity<Session>,
+    shared: Shared,
+    browser: Entity<Browser>,
     wheel: Entity<Wheel>,
+    augmentations: Entity<Augmentations>,
+    corners: Entity<Corners>,
+    services: Entity<Services>,
     statistics: Entity<Statistics>,
+    shows_browser: bool,
+    shows_statistics: bool,
 }
 
 impl Ingame {
-    pub fn new(session: Entity<Session>, assets: Arc<Assets>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        let textures = Arc::new(Textures::new(assets.clone()));
+    pub fn new(shared: Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&shared.session, |_, _, cx| cx.notify()).detach();
+        cx.observe(&shared.loading, |_, _, cx| cx.notify()).detach();
         Self {
-            wheel: cx.new(|cx| Wheel::new(session.clone(), assets.clone(), textures, cx)),
-            statistics: cx.new(|cx| Statistics::new(session.clone(), assets, cx)),
-            session,
+            browser: cx.new(|cx| Browser::new(shared.clone(), window, cx)),
+            wheel: cx.new(|cx| Wheel::new(shared.clone(), cx)),
+            augmentations: cx.new(|cx| Augmentations::new(shared.clone(), cx)),
+            corners: cx.new(|cx| Corners::new(shared.clone(), cx)),
+            services: cx.new(|cx| Services::new(shared.clone(), cx)),
+            statistics: cx.new(|cx| Statistics::new(shared.clone(), cx)),
+            shared,
+            shows_browser: true,
+            shows_statistics: true,
         }
     }
 
     #[cfg(test)]
-    pub fn parts(&self) -> (&Entity<Session>, &Entity<Wheel>) {
-        (&self.session, &self.wheel)
+    pub fn wheel(&self) -> &Entity<Wheel> {
+        &self.wheel
     }
 
-    fn header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let session = self.session.read(cx);
-        let example = cx.listener(|this, _, _, cx| this.session.update(cx, |session, cx| session.open_example(cx)));
+    #[cfg(test)]
+    pub fn browser(&self) -> &Entity<Browser> {
+        &self.browser
+    }
+
+    /// The tabs at the sides of the wheel, which show and hide the panels.
+    fn panel_tab(
+        &self,
+        (id, icon, size): (&'static str, &'static str, f32),
+        shown: bool,
+        toggle: fn(&mut Self),
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let (background, edge) =
+            if shown { (theme::BUTTON_ACTIVE, theme::BUTTON_ACTIVE_EDGE) } else { (theme::BUTTON, theme::BUTTON_EDGE) };
         div()
-            .h(px(HEADER))
-            .flex_none()
+            .id(id)
+            .absolute()
+            .h(u(39.0))
             .flex()
             .items_center()
-            .gap_3()
-            .px(px(PADDING))
-            .border_b_1()
-            .border_color(rgb(theme::BORDER))
-            .children(session.simulation().map(title))
-            .child(div().flex_1())
-            .children(session.error().map(|error| div().text_color(rgb(theme::BAD)).child(error)))
-            .child(button("example", "Example").on_click(example))
-            .child(button("paste", "Paste fit").on_click(|_, window, cx| window.dispatch_action(Box::new(Paste), cx)))
+            .justify_center()
+            .bg(rgb(background))
+            .border_1()
+            .border_color(rgb(edge))
+            .hover(|style| style.bg(rgb(theme::BUTTON_ACTIVE)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                toggle(this);
+                cx.notify();
+            }))
+            .child(texture(icon, size))
     }
+
+    /// What the middle of the wheel says while there is no ship in it.
+    fn middle(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let session = self.shared.session.read(cx);
+        if session.simulation().is_some() {
+            return None;
+        }
+        let (text, progress) = if session.data().is_some() {
+            ("To start, drag a hull here from the left,\nor right-click it and pick Simulate Ship.".into(), None)
+        } else {
+            self.shared.loading.read(cx).describe()
+        };
+        let bar = progress.map(|share| {
+            div()
+                .w(u(240.0))
+                .h(u(4.0))
+                .bg(rgb(theme::RESISTANCE))
+                .child(div().h_full().w(relative(share)).bg(rgb(theme::BUTTON_ACTIVE_EDGE)))
+        });
+        let place = div()
+            .absolute()
+            .left(u(WHEEL.0 + wheel::UNITS / 2.0 - 180.0))
+            .top(u(WHEEL.1))
+            .w(u(360.0))
+            .h(u(wheel::UNITS))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(u(12.0))
+            .text_center()
+            .text_color(rgb(theme::MUTED));
+        Some(place.child(text).children(bar))
+    }
+
+    /// Newer data on its way, while the app works with what it has.
+    fn updating(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.shared.session.read(cx).data()?;
+        let Loading::Downloading(_) = self.shared.loading.read(cx) else { return None };
+        let (text, share) = self.shared.loading.read(cx).describe();
+        let share = share?;
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .w_full()
+                .h(u(2.0))
+                .child(div().h_full().w(relative(share)).bg(rgb(theme::BUTTON_ACTIVE_EDGE)))
+                .child(
+                    div()
+                        .absolute()
+                        .left(u(15.0))
+                        .bottom(u(3.0))
+                        .text_size(u(9.0))
+                        .text_color(rgb(theme::MUTED))
+                        .child(text),
+                ),
+        )
+    }
+}
+
+/// Takes the place of the wheel while its textures are not there yet.
+fn plain_wheel() -> impl IntoElement {
+    let ring = |radius: f32, colour: u32| {
+        let start = wheel::UNITS / 2.0 - radius;
+        let circle = div().absolute().left(u(start)).top(u(start)).size(u(2.0 * radius)).rounded_full();
+        circle.bg(rgb(colour)).border_1().border_color(rgb(theme::BORDER))
+    };
+    let place = div().absolute().left(u(WHEEL.0)).top(u(WHEEL.1));
+    place.child(ring(288.0, theme::HISTORY)).child(ring(268.0, theme::BACKGROUND)).child(ring(208.0, theme::SURFACE))
+}
+
+/// Where the layout starts in the window, which it is in the middle of.
+fn origin(window: &Window) -> Point<Pixels> {
+    let viewport = window.viewport_size();
+    let unit = f32::from(window.rem_size());
+    let start = |room: Pixels, size: f32| (room - px(size * unit)) / 2.0;
+    point(start(viewport.width, SIZE.0), start(viewport.height, SIZE.1))
+}
+
+/// A tooltip above a place in the layout, for what is painted and so has no element.
+fn tooltip_at((x, y): (f32, f32), content: Div) -> AnyElement {
+    let bubble = bubble(content.into_any_element());
+    let anchored = anchored().anchor(Anchor::BottomCenter).snap_to_window_with_margin(px(4.0)).child(bubble);
+    div().absolute().left(u(x)).top(u(y)).child(deferred(anchored).with_priority(1)).into_any_element()
 }
 
 impl Render for Ingame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport = window.viewport_size();
-        let width = f32::from(viewport.width) - statistics::WIDTH - 2.0 * PADDING;
-        let height = f32::from(viewport.height) - HEADER - 2.0 * PADDING;
-        let side = width.min(height).max(1.0);
+        let side = wheel::UNITS * f32::from(window.rem_size());
         let scale = window.scale_factor();
         self.wheel.update(cx, |wheel, cx| wheel.resize(side, scale, cx));
 
-        let body = div().flex_1().min_h_0().flex();
-        let body = match self.session.read(cx).simulation() {
-            Some(simulation) => body
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(self.wheel.clone())
-                        .child(resources(simulation)),
-                )
-                .child(self.statistics.clone()),
-            None => body.items_center().justify_center().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_size(px(18.0)).child("Paste a fit to start"))
-                    .child(div().text_color(rgb(theme::MUTED)).child("In EFT format, or as a link to EVEShip.fit")),
-            ),
-        };
-        div().size_full().flex().flex_col().child(self.header(cx)).child(body)
+        let session = self.shared.session.read(cx);
+        let (has_data, has_fit) = (session.data().is_some(), session.simulation().is_some());
+        let browser_tab = ("item-browser", "classes/fitting/tabhardware", 40.0);
+        let statistics_tab = ("statistics-tab", "eveicon/system_icons/list_view_16px", 20.0);
+        div()
+            .relative()
+            .flex_none()
+            .w(u(SIZE.0))
+            .h(u(SIZE.1))
+            .bg(theme::alpha(0x16191c, 0.6))
+            .when(!has_data, |window| window.child(plain_wheel()))
+            .child(div().absolute().left(u(WHEEL.0)).top(u(WHEEL.1)).child(self.wheel.clone()))
+            .when(has_fit, |window| window.child(self.augmentations.clone()).child(self.corners.clone()))
+            .child(div().absolute().left(u(564.0)).bottom(u(38.0)).child(self.services.clone()))
+            .children(self.middle(cx))
+            .child(
+                self.panel_tab(browser_tab, self.shows_browser, |this| this.shows_browser ^= true, cx)
+                    .left(u(416.0))
+                    .top(u(154.0))
+                    .w(u(45.0))
+                    .rounded_r(u(5.0)),
+            )
+            .child(
+                self.panel_tab(statistics_tab, self.shows_statistics, |this| this.shows_statistics ^= true, cx)
+                    .left(u(1047.0))
+                    .top(u(196.0))
+                    .w(u(42.0))
+                    .rounded_l(u(5.0)),
+            )
+            .when(self.shows_browser, |window| {
+                let place = div().absolute().left(u(15.0)).top(u(64.0)).bottom(u(16.0)).w(u(393.0));
+                window.child(place.child(self.browser.clone()))
+            })
+            .when(self.shows_statistics, |window| {
+                let place = div().absolute().left(u(1100.0)).top(u(64.0)).bottom(u(16.0)).w(u(statistics::WIDTH));
+                window.child(place.child(self.statistics.clone()))
+            })
+            .children(self.updating(cx))
     }
-}
-
-fn title(simulation: &Simulation) -> Div {
-    let fit = simulation.fit();
-    let ship = simulation.game().type_name(fit.ship.type_id).unwrap_or("Unknown ship");
-    let violations = simulation.violations();
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .text_size(px(16.0))
-        .child(SharedString::from(ship.to_owned()))
-        .children(fit.name.clone().map(|name| div().text_color(rgb(theme::MUTED)).child(name)))
-        .when(violations > 0, |title| {
-            let noun = if violations == 1 { "problem" } else { "problems" };
-            title.child(div().text_size(px(13.0)).text_color(rgb(theme::BAD)).child(format!("{violations} {noun}")))
-        })
-}
-
-/// What is left of the CPU and powergrid.
-fn resources(simulation: &Simulation) -> impl IntoElement {
-    let line = |label: &'static str, used: &str, total: &str| {
-        let total = simulation.ship(total).unwrap_or(0.0);
-        let left = total - simulation.ship(used).unwrap_or(0.0);
-        let decimals = |value| number(value, 1, Rounding::Nearest);
-        div().flex().flex_col().items_end().child(div().text_color(rgb(theme::MUTED)).child(label)).child(
-            div()
-                .flex()
-                .child(div().when(left < 0.0, |text| text.text_color(rgb(theme::BAD))).child(decimals(left)))
-                .child(format!("/{}", decimals(total))),
-        )
-    };
-    div()
-        .absolute()
-        .right(px(PADDING))
-        .bottom(px(PADDING))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .line_height(relative(1.2))
-        .child(line("CPU", "cpuLoad", "cpuOutput"))
-        .child(line("Power Grid", "powerLoad", "powerOutput"))
-}
-
-pub fn button(id: &'static str, label: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .border_1()
-        .border_color(rgb(theme::BUTTON_EDGE))
-        .bg(rgb(theme::BUTTON))
-        .cursor_pointer()
-        .hover(|style| style.bg(rgb(theme::BUTTON_ACTIVE)).border_color(rgb(theme::BUTTON_ACTIVE_EDGE)))
-        .child(label)
 }

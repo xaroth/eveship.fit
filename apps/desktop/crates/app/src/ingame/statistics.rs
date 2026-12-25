@@ -1,31 +1,45 @@
 use std::collections::HashSet;
-use std::sync::Arc;
 
-use assets::Assets;
 use fitting::Simulation;
 use fitting::format::{Rounding, clock, duration, hitpoints, number};
 use gpui::{
-    AnyElement, Context, Div, Entity, IntoElement, PathBuilder, Window, canvas, div, img, point, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, IntoElement, PathBuilder, Window, canvas, div, point, prelude::*, px,
     relative, rgb,
 };
 
-use crate::{session::Session, theme};
+use crate::{
+    layout::Shared,
+    theme,
+    ui::{Entry, texture, tip, u},
+};
 
 pub const WIDTH: f32 = 280.0;
 
 const DAMAGE_TYPES: [&str; 4] = ["em", "thermal", "kinetic", "explosive"];
+const DAMAGE_NAMES: [&str; 4] = ["EM", "Thermal", "Kinetic", "Explosive"];
+const DAMAGE_ICONS: [&str; 4] = [
+    "classes/fitting/statsicons/emresistance",
+    "classes/fitting/statsicons/thermalresistance",
+    "classes/fitting/statsicons/kineticresistance",
+    "classes/fitting/statsicons/explosiveresistance",
+];
 
-/// The panel with what EVE says about the fit.
+/// The ways a ship gets its hitpoints back: the attribute, icon and label of each.
+const REPAIRS: [(&str, &str, &str); 4] = [
+    ("armorRepairRate", "classes/fitting/statsicons/armorrepairrate", "Armor repair rate"),
+    ("hullRepairRate", "classes/fitting/statsicons/hullrepairrate", "Hull repair rate"),
+    ("passiveShieldRechargeRate", "classes/fitting/statsicons/passiveshieldrecharge", "Passive shield recharge"),
+    ("shieldBoostRate", "classes/fitting/statsicons/shieldboostrate", "Shield boost rate"),
+];
+/// Which every ship has.
+const PASSIVE_RECHARGE: usize = 2;
+
+/// The panel with what EVE says about the fit; all zeros without one.
 pub struct Statistics {
-    session: Entity<Session>,
-    assets: Arc<Assets>,
+    shared: Shared,
     closed: HashSet<&'static str>,
-}
-
-/// One icon with its value.
-struct Stat {
-    icon: &'static str,
-    value: String,
+    /// Of `REPAIRS`.
+    repair: usize,
 }
 
 struct Section {
@@ -35,53 +49,90 @@ struct Section {
 }
 
 /// Reads and formats attributes; one that a fit lacks counts as 0.
-struct Values<'a>(&'a Simulation);
+struct Values<'a> {
+    /// The fit, or what it would be with what the pointer is on.
+    shown: Option<&'a Simulation>,
+    /// The fit itself, while it is not what is shown.
+    before: Option<&'a Simulation>,
+}
 
 impl Values<'_> {
     fn ship(&self, name: &str) -> f64 {
-        self.0.ship(name).unwrap_or(0.0)
+        read(self.shown, name)
     }
 
-    fn nearest(&self, name: &str, decimals: usize, unit: &str) -> String {
-        number(self.ship(name), decimals, Rounding::Nearest) + unit
+    /// The text of an attribute, coloured when what the pointer is on makes it better or worse.
+    fn text(&self, name: &str, format: impl Fn(f64) -> String) -> Div {
+        self.changed(name, format, read)
     }
 
-    fn down(&self, name: &str, unit: &str) -> String {
-        number(self.ship(name), 0, Rounding::Down) + unit
+    fn character(&self, name: &str, format: impl Fn(f64) -> String) -> Div {
+        self.changed(name, format, |simulation, name| {
+            simulation.and_then(|simulation| simulation.character(name)).unwrap_or(0.0)
+        })
+    }
+
+    fn changed(
+        &self,
+        name: &str,
+        format: impl Fn(f64) -> String,
+        read: impl Fn(Option<&Simulation>, &str) -> f64,
+    ) -> Div {
+        let value = read(self.shown, name);
+        let text = div().flex_none().child(format(value));
+        let Some(before) = self.before else { return text };
+        let was = read(Some(before), name);
+        // Not what is hidden by rounding.
+        if format(was) == format(value) {
+            return text;
+        }
+        let better = (value > was) == before.game().high_is_good(name);
+        text.text_color(rgb(if better { theme::GOOD } else { theme::BAD }))
+    }
+
+    fn nearest(&self, name: &str, decimals: usize, unit: &str) -> Div {
+        self.text(name, |value| number(value, decimals, Rounding::Nearest) + unit)
+    }
+
+    fn down(&self, name: &str, unit: &str) -> Div {
+        self.text(name, |value| number(value, 0, Rounding::Down) + unit)
     }
 }
 
+fn read(simulation: Option<&Simulation>, name: &str) -> f64 {
+    simulation.and_then(|simulation| simulation.ship(name)).unwrap_or(0.0)
+}
+
+/// An icon with what it is about.
+fn stat(icon: &'static str, label: &'static str, value: impl IntoElement) -> Div {
+    div().flex().child(tip(
+        label,
+        label,
+        div().flex().items_center().gap(u(3.0)).min_h(u(25.0)).child(texture(icon, 20.0)).child(value),
+    ))
+}
+
+fn grid<const N: usize>(stats: [Div; N]) -> AnyElement {
+    div().grid().grid_cols(2).children(stats).into_any_element()
+}
+
 impl Statistics {
-    pub fn new(session: Entity<Session>, assets: Arc<Assets>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        Self { session, assets, closed: HashSet::new() }
-    }
-
-    fn icon(&self, texture: &str, size: f32) -> Div {
-        let path = self.assets.images.ui_texture(texture);
-        div().flex_none().size(px(size)).children(path.map(|path| img(path).size_full()))
-    }
-
-    fn stat(&self, stat: Stat) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(3.0))
-            .min_h(px(25.0))
-            .child(self.icon(&format!("classes/fitting/statsicons/{}", stat.icon), 20.0))
-            .child(stat.value)
-    }
-
-    fn grid<const N: usize>(&self, stats: [Stat; N]) -> AnyElement {
-        div().grid().grid_cols(2).children(stats.map(|stat| self.stat(stat))).into_any_element()
+    pub fn new(shared: Shared, cx: &mut Context<Self>) -> Self {
+        cx.observe(&shared.session, |_, _, cx| cx.notify()).detach();
+        Self { shared, closed: HashSet::new(), repair: PASSIVE_RECHARGE }
     }
 
     fn capacitor(&self, values: &Values) -> Section {
         // Negative while the capacitor is stable.
-        let depletes_in = values.0.ship("capacitorDepletesIn").unwrap_or(-1.0);
+        let depletes_in = values.shown.and_then(|shown| shown.ship("capacitorDepletesIn")).unwrap_or(-1.0);
         let stable = depletes_in < 0.0;
         let level = if stable { values.ship("capacitorStablePercentage") / 100.0 } else { 0.0 };
-        let recharge = duration(values.ship("rechargeRate") / 1000.0, Rounding::Down);
+        let capacity = values.text("capacitorCapacity", |value| {
+            // Without a separator for the thousands.
+            number(value, 1, Rounding::Down).replace(',', "") + " GJ"
+        });
+        let recharge = values.text("rechargeRate", |value| duration(value / 1000.0, Rounding::Down));
+        let line = || div().flex().items_center().min_h(u(25.0)).whitespace_nowrap();
         Section {
             title: "Capacitor",
             summary: if stable {
@@ -93,43 +144,73 @@ impl Statistics {
             content: div()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .pl(px(5.0))
+                .gap(u(10.0))
+                .pl(u(5.0))
                 .child(capacitor_ring(values.ship("capacitorCapacity"), level as f32))
                 .child(
                     div()
-                        .child(format!(
-                            "{} GJ / {recharge}",
-                            number(values.ship("capacitorCapacity"), 1, Rounding::Down)
-                        ))
-                        .child(format!(
-                            "Δ {} ({})",
-                            values.nearest("capacitorPeakDelta", 1, " GJ/s"),
-                            values.nearest("capacitorPeakDeltaPercentage", 1, "%")
-                        )),
+                        .child(line().child(tip(
+                            "capacity",
+                            "Capacity / Recharge Time",
+                            div().flex().child(capacity).child(" / ").child(recharge),
+                        )))
+                        .child(
+                            line().child(tip(
+                                "delta",
+                                "Peak Recharge Minus Usage",
+                                div()
+                                    .flex()
+                                    .child("Δ ")
+                                    .child(values.nearest("capacitorPeakDelta", 1, " GJ/s"))
+                                    .child(" (")
+                                    .child(values.nearest("capacitorPeakDeltaPercentage", 1, "%"))
+                                    .child(")"),
+                            )),
+                        ),
                 )
                 .into_any_element(),
         }
     }
 
     fn offense(&self, values: &Values) -> Section {
-        let dps = values.nearest("damagePerSecondWithoutReload", 1, " dps");
-        let with_reload = values.nearest("damagePerSecondWithReload", 1, " dps");
-        let both = if dps == with_reload { dps.clone() } else { format!("{dps} ({with_reload})") };
-        // The first is too long to share its row.
+        let dps = |name| values.nearest(name, 1, " dps");
+        let text = |name| number(values.ship(name), 1, Rounding::Nearest);
+        let same = text("damagePerSecondWithoutReload") == text("damagePerSecondWithReload");
+        let both = div()
+            .flex()
+            .whitespace_nowrap()
+            .child(dps("damagePerSecondWithoutReload"))
+            .when(!same, |both| both.child(" (").child(dps("damagePerSecondWithReload")).child(")"));
         let content = div()
-            .child(self.stat(Stat { icon: "turretdps", value: both }))
-            .child(self.stat(Stat { icon: "alphastrike", value: values.nearest("damageAlpha", 0, " HP") }));
-        Section { title: "Offense", summary: dps.into_any_element(), content: content.into_any_element() }
+            .flex()
+            .child(stat("classes/fitting/statsicons/turretdps", "Damage per Second (with Reload)", both))
+            .child(stat(
+                "classes/fitting/statsicons/alphastrike",
+                "Alpha Strike",
+                values.nearest("damageAlpha", 0, " HP"),
+            ));
+        Section {
+            title: "Offense",
+            summary: dps("damagePerSecondWithoutReload").into_any_element(),
+            content: content.into_any_element(),
+        }
     }
 
-    fn defense(&self, values: &Values) -> Section {
-        let recharge = values.0.ship("passiveShieldRechargeRate").unwrap_or(0.0);
-        let recharge =
-            if recharge > 0.0 { number(recharge, 0, Rounding::Down) + " hp/s" } else { "No Module".to_owned() };
-        let row = || div().flex().items_center().gap(px(6.0)).h(px(32.0)).pr(px(10.0));
-        let layer = |stat: Stat, prefix: &str| {
-            row().child(self.stat(stat).flex_1()).children(DAMAGE_TYPES.iter().zip(theme::DAMAGE).map(
+    fn defense(&self, values: &Values, cx: &Context<Self>) -> Section {
+        let (attribute, icon, label) = REPAIRS[self.repair];
+        let recharge = values.text(attribute, |value| match number(value, 0, Rounding::Down) {
+            _ if value <= 0.0 => "No Module".to_owned(),
+            rate => rate + " hp/s",
+        });
+        let picker = div()
+            .id("repair")
+            .relative()
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| this.pick_repair(event, cx)))
+            .child(div().absolute().left_0().top(u(-4.0)).child(texture("shared/triangleup", 8.0)))
+            .child(stat(icon, label, recharge));
+        let row = || div().flex().items_center().gap(u(6.0)).h(u(32.0)).pr(u(8.0));
+        let layer = |stat: Div, prefix: &str| {
+            row().child(stat.flex_1().min_w_0()).children(DAMAGE_TYPES.iter().zip(theme::DAMAGE).map(
                 |(damage, colour)| {
                     // The structure's attributes have no prefix, and so start without a capital.
                     let name = if prefix.is_empty() {
@@ -137,68 +218,118 @@ impl Statistics {
                     } else {
                         format!("{prefix}{}{}DamageResonance", damage[..1].to_uppercase(), &damage[1..])
                     };
-                    resistance_bar(1.0 - values.0.ship(&name).unwrap_or(1.0), colour)
+                    resistance_bar(values, &name, colour)
                 },
             ))
         };
-        let shield = hitpoints(values.ship("shieldCapacity"));
-        let shield = if values.0.is_structure() {
-            shield
-        } else {
-            format!("{shield}\n{} s", number(values.ship("shieldRechargeRate") / 1000.0, 0, Rounding::Down))
-        };
+        let shield = values.text("shieldCapacity", hitpoints);
+        let is_structure = values.shown.is_some_and(Simulation::is_structure);
+        let shield = div().line_height(relative(1.35)).child(shield).when(!is_structure, |lines| {
+            lines.child(values.text("shieldRechargeRate", |value| number(value / 1000.0, 0, Rounding::Down) + " s"))
+        });
+        let shares = DAMAGE_ICONS.into_iter().zip(DAMAGE_NAMES).zip(theme::DAMAGE).map(|((icon, name), colour)| {
+            let share = div()
+                .w(u(40.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(u(1.0))
+                .child(texture(icon, 22.0))
+                .child(div().w_full().h(u(3.0)).bg(rgb(colour)));
+            tip(name, format!("{name}: 25 % of incoming damage"), share)
+        });
         let content = div()
-            .child(row().child(self.stat(Stat { icon: "passiveshieldrecharge", value: recharge }).flex_1()).children(
-                DAMAGE_TYPES.map(|damage| {
-                    let icon = self.icon(&format!("classes/fitting/statsicons/{damage}resistance"), 22.0);
-                    div().w(px(40.0)).flex().justify_center().child(icon)
-                }),
+            .child(row().child(div().flex_1().min_w_0().flex().child(picker)).children(shares))
+            .child(layer(
+                stat("classes/fitting/statsicons/shieldhp", "Shield Hitpoints / Recharge Time", shield),
+                "shield",
             ))
-            .child(layer(Stat { icon: "shieldhp", value: shield }, "shield"))
-            .child(layer(Stat { icon: "armorhp", value: hitpoints(values.ship("armorHP")) }, "armor"))
-            .child(layer(Stat { icon: "structurehp", value: hitpoints(values.ship("hp")) }, ""));
+            .child(layer(
+                stat("classes/fitting/statsicons/armorhp", "Armor Hitpoints", values.text("armorHP", hitpoints)),
+                "armor",
+            ))
+            .child(layer(
+                stat("classes/fitting/statsicons/structurehp", "Structure Hitpoints", values.text("hp", hitpoints)),
+                "",
+            ));
+        let profile = tip(
+            "profile",
+            "Damage profile (picking another is not implemented yet)",
+            div().flex().items_center().gap(u(3.0)).child("Uniform").child(texture("shared/triangledown", 8.0)),
+        );
         Section {
             title: "Defense",
-            summary: values.down("ehp", " ehp").into_any_element(),
+            summary: div().flex().gap(u(10.0)).child(profile).child(values.down("ehp", " ehp")).into_any_element(),
             content: content.into_any_element(),
         }
     }
 
+    fn pick_repair(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
+        let entries = REPAIRS.iter().enumerate().map(|(index, &(_, icon, label))| {
+            let this = cx.entity();
+            Entry::new(label, move |_, cx| {
+                this.update(cx, |this, cx| {
+                    this.repair = index;
+                    cx.notify();
+                });
+            })
+            .icon(icon)
+        });
+        let entries = entries.collect();
+        self.shared.overlays.update(cx, |overlays, cx| overlays.open_menu(event.position(), entries, cx));
+    }
+
     fn targeting(&self, values: &Values) -> Section {
         const SENSORS: [(&str, &str); 4] = [
-            ("scanRadarStrength", "sensorstrengthamarr"),
-            ("scanGravimetricStrength", "sensorstrengthcaldari"),
-            ("scanMagnetometricStrength", "sensorstrengthgallente"),
-            ("scanLadarStrength", "sensorstrengthminmatar"),
+            ("scanRadarStrength", "classes/fitting/statsicons/sensorstrengthamarr"),
+            ("scanGravimetricStrength", "classes/fitting/statsicons/sensorstrengthcaldari"),
+            ("scanMagnetometricStrength", "classes/fitting/statsicons/sensorstrengthgallente"),
+            ("scanLadarStrength", "classes/fitting/statsicons/sensorstrengthminmatar"),
         ];
         // EVE shows the strongest; the first of a tie.
         let (sensor, icon) = SENSORS
             .into_iter()
             .reduce(|best, one| if values.ship(one.0) > values.ship(best.0) { one } else { best })
             .expect("there are four");
-        let targets = number(values.ship("maxTargets"), 0, Rounding::Up) + "x";
+        let targets = values.text("maxTargets", |value| number(value, 0, Rounding::Up) + "x");
         Section {
             title: "Targeting",
-            summary: kilometres(values.ship("maxTargetRange")).into_any_element(),
-            content: self.grid([
-                Stat { icon, value: values.nearest(sensor, 2, " points") },
-                Stat { icon: "scanresolution", value: values.down("scanResolution", " mm") },
-                Stat { icon: "signatureradius", value: values.nearest("signatureRadius", 0, " m") },
-                Stat { icon: "maximumlockedtargets", value: targets },
+            summary: values.text("maxTargetRange", kilometres).into_any_element(),
+            content: grid([
+                stat(icon, "Sensor Strength", values.nearest(sensor, 2, " points")),
+                stat(
+                    "classes/fitting/statsicons/scanresolution",
+                    "Scan Resolution",
+                    values.down("scanResolution", " mm"),
+                ),
+                stat(
+                    "classes/fitting/statsicons/signatureradius",
+                    "Signature Radius",
+                    values.nearest("signatureRadius", 0, " m"),
+                ),
+                stat("classes/fitting/statsicons/maximumlockedtargets", "Maximum Locked Targets", targets),
             ]),
         }
     }
 
     fn navigation(&self, values: &Values) -> Section {
-        let mass = number(values.ship("mass") / 1000.0, 2, Rounding::Nearest) + " t";
+        let mass = values.text("mass", |value| number(value / 1000.0, 2, Rounding::Nearest) + " t");
         Section {
             title: "Navigation",
             summary: values.nearest("maxVelocity", 1, " m/s").into_any_element(),
-            content: self.grid([
-                Stat { icon: "mass", value: mass },
-                Stat { icon: "inertiamodifier", value: values.nearest("agility", 4, "x") },
-                Stat { icon: "warpspeed", value: values.nearest("warpSpeedMultiplier", 2, " AU/s") },
-                Stat { icon: "aligntime", value: values.nearest("alignTime", 2, "s") },
+            content: grid([
+                stat("classes/fitting/statsicons/mass", "Mass", mass),
+                stat(
+                    "classes/fitting/statsicons/inertiamodifier",
+                    "Inertia Modifier",
+                    values.nearest("agility", 4, "x"),
+                ),
+                stat(
+                    "classes/fitting/statsicons/warpspeed",
+                    "Ship Warp Speed",
+                    values.nearest("warpSpeedMultiplier", 2, " AU/s"),
+                ),
+                stat("classes/fitting/statsicons/aligntime", "Align Time", values.nearest("alignTime", 2, "s")),
             ]),
         }
     }
@@ -209,19 +340,43 @@ impl Statistics {
             let text = number(value, 1, Rounding::Nearest);
             text.strip_suffix(".0").map(str::to_owned).unwrap_or(text)
         };
-        let range = kilometres(values.0.character("droneControlDistance").unwrap_or(0.0));
-        let bandwidth = format!("{}/{} Mbit/sec", short(used), short(total));
-        let bandwidth = self.stat(Stat { icon: "bandwidth", value: bandwidth });
+        let bandwidth = div()
+            .flex()
+            .when(used > total, |stat| stat.text_color(rgb(theme::BAD)))
+            .child(values.text("droneBandwidthLoad", short))
+            .child("/")
+            .child(values.text("droneBandwidth", |value| short(value) + " Mbit/sec"));
         Section {
             title: "Drones",
             summary: values.nearest("droneDamagePerSecond", 1, " dps").into_any_element(),
-            content: div()
-                .grid()
-                .grid_cols(2)
-                .child(bandwidth.when(used > total, |stat| stat.text_color(rgb(theme::BAD))))
-                .child(self.stat(Stat { icon: "controlrange", value: range }))
-                .child(div().pl(px(23.0)).child(values.nearest("droneActive", 0, " Active")))
-                .into_any_element(),
+            content: grid([
+                stat("classes/fitting/statsicons/bandwidth", "Drone Bandwidth", bandwidth),
+                stat(
+                    "classes/fitting/statsicons/controlrange",
+                    "Drone Control Range",
+                    values.character("droneControlDistance", kilometres),
+                ),
+                div().pl(u(23.0)).min_h(u(25.0)).flex().items_center().child(values.nearest(
+                    "droneActive",
+                    0,
+                    " Active",
+                )),
+            ]),
+        }
+    }
+
+    fn fuel(&self, values: &Values) -> Section {
+        let per_day = |simulation: &Simulation| simulation.fuel() * 24.0;
+        let (now, was) = (values.shown.map_or(0.0, per_day), values.before.map(per_day));
+        let usage = div()
+            .when_some(was.filter(|&was| was != now), |text, was| {
+                text.text_color(rgb(if now < was { theme::GOOD } else { theme::BAD }))
+            })
+            .child(number(now, 0, Rounding::Nearest) + " units/day");
+        Section {
+            title: "Fuel",
+            summary: div().into_any_element(),
+            content: grid([stat("classes/fitting/statsicons/fuel", "Fuel Usage", usage)]),
         }
     }
 
@@ -241,44 +396,39 @@ impl Statistics {
                     .on_click(toggle)
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
-                    .h(px(20.0))
-                    .pl(px(4.0))
-                    .pr(px(14.0))
+                    .gap(u(4.0))
+                    .h(u(20.0))
+                    .pl(u(4.0))
+                    .pr(u(14.0))
                     .bg(rgb(theme::STATS_HEADER))
                     .child(caret(open))
                     .child(div().flex_1().child(title))
                     .child(section.summary),
             )
-            .when(open, |shown| shown.child(div().pt(px(5.0)).pb(px(6.0)).child(section.content)))
+            .when(open, |shown| shown.child(div().pt(u(5.0)).pb(u(6.0)).child(section.content)))
     }
 }
 
 impl Render for Statistics {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let session = self.session.read(cx);
-        let sections = session.simulation().map(|simulation| {
-            let values = Values(simulation);
-            let mut sections =
-                vec![self.capacitor(&values), self.offense(&values), self.defense(&values), self.targeting(&values)];
-            if !simulation.is_structure() {
-                sections.extend([self.navigation(&values), self.drones(&values)]);
-            }
-            sections
-        });
+        let session = self.shared.session.read(cx);
+        let before = session.simulation().filter(|_| session.is_preview());
+        let values = Values { shown: session.shown(), before };
+        let mut sections =
+            vec![self.capacitor(&values), self.offense(&values), self.defense(&values, cx), self.targeting(&values)];
+        if values.shown.is_some_and(Simulation::is_structure) {
+            sections.push(self.fuel(&values));
+        } else {
+            sections.extend([self.navigation(&values), self.drones(&values)]);
+        }
         div()
             .id("statistics")
-            .w(px(WIDTH))
-            .flex_none()
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
-            .py(px(4.0))
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .line_height(relative(1.25))
-            .bg(rgb(theme::SURFACE))
-            .children(sections.into_iter().flatten().map(|section| self.section(section, cx)))
+            .gap(u(4.0))
+            .children(sections.into_iter().map(|section| self.section(section, cx)))
     }
 }
 
@@ -286,12 +436,15 @@ fn kilometres(metres: f64) -> String {
     number(metres / 1000.0, 2, Rounding::Nearest) + " km"
 }
 
-fn resistance_bar(resistance: f64, colour: u32) -> impl IntoElement {
-    let text = number(resistance * 100.0, 0, Rounding::Up) + " %";
+fn resistance_bar(values: &Values, resonance: &str, colour: u32) -> impl IntoElement + use<> {
+    let read = |simulation: Option<&Simulation>, name: &str| simulation.and_then(|one| one.ship(name)).unwrap_or(1.0);
+    let resistance = 1.0 - read(values.shown, resonance);
+    let text = values.changed(resonance, |value| number((1.0 - value) * 100.0, 0, Rounding::Up) + " %", read);
     div()
         .relative()
-        .w(px(40.0))
-        .h(px(16.0))
+        .flex_none()
+        .w(u(40.0))
+        .h(u(16.0))
         .flex()
         .items_center()
         .justify_center()
@@ -313,10 +466,10 @@ fn caret(open: bool) -> impl IntoElement {
             } else {
                 [at(0.3, 0.1), at(0.75, 0.5), at(0.3, 0.9)]
             };
-            fill(&corners, theme::alpha(theme::MUTED, 1.0), window);
+            fill(&corners, rgb(theme::TEXT), window);
         },
     )
-    .size(px(10.0))
+    .size(u(10.0))
 }
 
 /// EVE's ring of capacitor cells, of which it lights as many as the level the capacitor settles at.
@@ -332,9 +485,10 @@ fn capacitor_ring(capacity: f64, level: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
+            let unit = f32::from(window.rem_size());
             for column in 0..columns {
                 let (sin, cos) = (column as f32 / columns as f32 * std::f32::consts::TAU).sin_cos();
-                let at = |x: f32, y: f32| bounds.center() + point(px(x * cos - y * sin), px(x * sin + y * cos));
+                let at = |x: f32, y: f32| bounds.center() + point(px(x * cos - y * sin), px(x * sin + y * cos)) * unit;
                 for (cell, width) in CELLS.into_iter().enumerate() {
                     // They light up from the inside out, starting left of the top and going counter-clockwise.
                     let order = (columns - 1 - column) * CELLS.len() + (CELLS.len() - 1 - cell);
@@ -347,10 +501,10 @@ fn capacitor_ring(capacity: f64, level: f32) -> impl IntoElement {
         },
     )
     .flex_none()
-    .size(px(2.0 * RADIUS))
+    .size(u(2.0 * RADIUS))
 }
 
-fn fill(corners: &[gpui::Point<gpui::Pixels>], colour: gpui::Rgba, window: &mut Window) {
+pub fn fill(corners: &[gpui::Point<gpui::Pixels>], colour: gpui::Rgba, window: &mut Window) {
     let mut path = PathBuilder::fill();
     path.add_polygon(corners, true);
     if let Ok(path) = path.build() {

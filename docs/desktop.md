@@ -4,12 +4,12 @@ A native desktop version of [eveship.fit](https://eveship.fit), in Rust with [GP
 JavaScript.
 
 - v1 looks and works like the website.
-- v2 adds other designs, such as a pyfa-like one, on the same core.
+- v2 adds other layouts, such as a pyfa-like one, on the same core.
 
 Platforms: Windows, Linux and macOS.
 
-Status: milestone 1, the viewer, is built. It runs on Linux under X11 with software rendering. Not yet tried: a real GPU,
-Wayland, Windows and macOS.
+Status: milestones 1 and 2 are built, and most of 3. Tested on Linux under X11 with software rendering. The tests do not
+cover a real GPU, Wayland, Windows and macOS.
 
 ## Running
 
@@ -24,15 +24,15 @@ the package names. With `SCREENSHOTS=<folder>`, the tests save what they draw.
 
 ## What exists already
 
-| Need                               | Source                                                               |
-| ---------------------------------- | -------------------------------------------------------------------- |
-| Fit calculation and violations     | `esf-dogma-engine` 16 (crates.io)                                    |
-| Reading `sde.dat` and `names.dat`  | `esf-data` 16 (crates.io)                                            |
-| EFT, DNA, esf/1, ESI, killmails    | `esf-format` 16 (crates.io)                                          |
-| Icons and wheel textures           | `@eveshipfit/images` (npm)                                           |
-| Hulls in 3D                        | `@eveshipfit/hologram` (npm); its viewer is ported to `wgpu`         |
-| Windowing, layout, text, drag/drop | `gpui` 0.3 (crates.io, Apache-2.0)                                   |
-| Inputs, popovers, menus, lists     | `gpui-component` 1.1 (crates.io, Apache-2.0), builds with `gpui` 0.3 |
+| Need                               | Source                                                          |
+| ---------------------------------- | --------------------------------------------------------------- |
+| Fit calculation and violations     | `esf-dogma-engine` 16 (crates.io)                               |
+| Reading `sde.dat` and `names.dat`  | `esf-data` 16 (crates.io)                                       |
+| EFT, DNA, esf/1, ESI, killmails    | `esf-format` 16 (crates.io)                                     |
+| Icons and wheel textures           | `@eveshipfit/images` (npm)                                      |
+| Hulls in 3D                        | `@eveshipfit/hologram` (npm); its viewer is ported to `wgpu`    |
+| Windowing, layout, text, drag/drop | `gpui` 0.3 (crates.io, Apache-2.0)                              |
+| Text fields, scrollbars            | `gpui-base` 1.1 (crates.io, Apache-2.0), builds with `gpui` 0.3 |
 
 ## What needs porting
 
@@ -98,28 +98,35 @@ apps/desktop/crates/
   fitting/    reads and calculates fits, formats numbers; no UI, no I/O
   hologram/   draws a hull in 3D into memory; no GPUI
   app/        GPUI
-    session   the open fit, which every view observes
-    ingame/   the v1 design: wheel and statistics
+    data      opens the cached data, and follows updates
+    session   the open fit, its history and preview, and the saved fits
+    layout    the layouts, and what they share
+    ui/       buttons, icons, tooltips, menus and dialogs
+    ingame/   the layout of the website: item browser, wheel and statistics
 ```
 
-`assets`, `fitting` and `hologram` do not know of each other; `app` connects them. A v2 design is another folder next to
-`ingame/` on the same `Session`. Storage, ESI and login get a place when their milestone needs them.
+`assets`, `fitting` and `hologram` do not know of each other; `app` connects them. ESI and login get a place when their
+milestone needs them.
+
+Another layout is a folder next to `ingame/` and a case of `Layout`. It gets `Shared`: the session, how far the data is,
+and the menus and dialogs. Nothing outside `ingame/` knows of its views, so the window can change its layout while a fit is
+open. There is no setting for it while there is one layout.
 
 Choices:
 
 - **Game data**: downloaded from npm on first start, checked against npm's integrity hash and cached. About 85 MB
-  unpacked, of which 49 MB are hulls. Checked for updates once a day, within the major versions the app can read. Works
-  offline afterwards.
-- **Storage**: saved fits as esf/1 files, settings as JSON, in the platform's data folder. Refresh tokens in the OS
-  keychain.
+  unpacked, of which 49 MB are hulls. Checked for updates on start and every four hours, within the major versions the
+  app can read. The app opens what it has, and swaps to the new version when it is there. Works offline afterwards.
+- **Storage**: saved fits in `fits.json`, in the platform's data folder. Later settings next to it, and refresh tokens in
+  the OS keychain.
 - **Login**: PKCE in the system browser, with a loopback callback.
 - **Versions**: `gpui` is pinned exactly. GPUI is pre-1.0 and breaks its API between releases.
 
 ## Testing
 
-- **Same numbers as the website**: one Rifter is compared with what the website shows. From milestone 2, a script runs
-  fits and edits through `packages/fitting` and writes the results as JSON, which the Rust tests replay.
-- **Same look**: the hologram is compared with the screenshots in its package. The wheel is compared by eye.
+- **Same numbers as the website**: one Rifter is compared with what the website shows. A script that runs
+  fits and edits through `packages/fitting`, for the Rust tests to replay, is still to be made.
+- **Same look**: the hologram is compared with the screenshots in its package. The rest is compared by eye.
 - **Interaction**: a test sends mouse and key events to a headless window.
 - **Platforms**: CI tests on Linux, and builds on Windows and macOS.
 
@@ -128,10 +135,10 @@ Choices:
 Each one ends in an app that runs.
 
 1. **Viewer** (built): paste a fit in any supported format, see the wheel, gauges and statistics, flown at all skills V.
-   Click a slot to change its state, drag and scroll to look around the hull. Killmail links, service slots, fighters
-   and fuel are not there yet.
-2. **Editing**: item browser with search and filters, drag and drop, context menus, tooltips, hover previews, undo.
-3. **Whole fits**: saved fits, copy and share, drones, fighters, cargo, implants, boosters, structures, damage profiles.
+2. **Editing** (built): item browser with search and filters, drag and drop, context menus, tooltips, hover previews,
+   history.
+3. **Whole fits** (built, except fighter tubes and statistics, and damage profiles): saved fits, copy and share, drones, cargo, implants,
+   boosters, structures.
 4. **Online**: EVE login, skills, in-game fits, prices, killmail links.
 5. **Parity and release**: mutations, item info, ship bonuses, installers, signing, updates.
 
@@ -141,12 +148,23 @@ Go or no-go after milestone 1. It continues if, on real hardware:
 - A click shows its result within 16 ms.
 - It runs on every platform v1 targets.
 
+## Different from the website
+
+Aside from what milestones 3 to 5 still add:
+
+- The website saves to the browser or to a character; the app only to this computer, so its button says "Save".
+- What needs a login is there, but off: the character, corporation and alliance fits, and the filter on skills.
+- "Show Info" is there, but off.
+- Tooltips of modules name the module, its charge and state, without range, damage and price.
+- The arrow keys do not walk the lists of the item browser.
+- The app has no page around the fitting window, so no character menu and no footer.
+
 ## Risks
 
 | Risk                                                   | Mitigation                                           |
 | ------------------------------------------------------ | ---------------------------------------------------- |
 | GPUI breaks its API                                    | Exact pins; only `app` uses GPUI                     |
-| `gpui-component` lags behind `gpui`                    | Upgrade them together; own widgets for the EVE look  |
+| `gpui-base` lags behind `gpui`                         | Upgrade them together; only text fields need it      |
 | Website and desktop drift apart, as rules exist twice  | Results generated from the TypeScript, checked in CI |
 | CCP's developer license allows only non-commercial use | Free app; ship CCP's license notice                  |
 

@@ -1,6 +1,6 @@
 //! What the wheel is made of. The numbers come from the website, which measured them on the client.
 
-use fitting::{Rack, Simulation, SlotContent, State, Usage};
+use fitting::{Rack, Simulation, Slot, SlotContent, State, Usage};
 use gpui::{point, size};
 
 use super::canvas::{CLEAR, Canvas, Colour, fade, sample, tint};
@@ -14,7 +14,10 @@ const OUTER_RADIUS: f32 = 268.0;
 const SLOT_RADIUS: f32 = 238.0;
 const ICON_RADIUS: f32 = 239.0;
 const SLOT_SIZE: f32 = 60.5;
-const AMMO_RADIUS: f32 = 266.75;
+const AMMO_RADIUS: f32 = 264.5;
+/// Of the first action of a slot, and how far each is inward from the one before.
+const ACTION_RADIUS: f32 = 205.5;
+pub const ACTION_SIZE: f32 = 16.5;
 const MODE_RADIUS: f32 = 242.0;
 const MODE_ANGLES: [f32; 3] = [-99.0, -109.0, -119.0];
 const MODE_SIZE: f32 = 32.0;
@@ -30,6 +33,7 @@ pub enum Piece {
     Rings,
     Marker(Rack),
     Slot { rack: Rack, index: u8, look: Look, hovered: bool },
+    Action { rack: Rack, index: u8, place: u8, sign: Sign, hovered: bool },
     Hardpoints { kind: Hardpoint, used: u8, total: u8 },
     Mode { index: u8, active: bool, hovered: bool },
     Gauge { resource: Resource, permille: u16, over: bool },
@@ -41,6 +45,10 @@ pub enum Look {
     /// A slot the ship does not have.
     Unavailable,
     Empty,
+    /// What the pointer is about to put there.
+    Preview {
+        icon: i32,
+    },
     Fitted {
         icon: i32,
         light: Light,
@@ -72,25 +80,81 @@ pub enum Resource {
     Calibration,
 }
 
+/// What a button of a slot shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Sign {
+    Unfit,
+    Info,
+    Power,
+    /// The module, while the slot shows its charge.
+    Module(i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    RemoveCharge,
+    ChargeInfo,
+    Module,
+    Unfit,
+    Info,
+    Power,
+}
+
 /// What the pointer can press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    Slot(Rack, u8),
+    Slot(Slot),
+    /// One of the buttons of a slot.
+    Action(Slot, Action),
     Mode(i32),
 }
 
-/// The pieces for a fit, from back to front.
-pub fn of(simulation: &Simulation, hover: Option<Target>) -> Vec<Piece> {
+impl Target {
+    fn slot(self) -> Option<Slot> {
+        match self {
+            Self::Slot(slot) | Self::Action(slot, _) => Some(slot),
+            Self::Mode(_) => None,
+        }
+    }
+}
+
+/// The wheel while there is no ship in it.
+pub fn empty() -> Vec<Piece> {
+    vec![Piece::Rings, Piece::Scales]
+}
+
+/// The pieces for a fit, from back to front. With `before`, it is what that fit would become.
+pub fn of(simulation: &Simulation, before: Option<&Simulation>, hover: Option<Target>) -> Vec<Piece> {
     let mut pieces = vec![Piece::Rings];
     pieces.extend([Rack::High, Rack::Medium, Rack::Low].map(Piece::Marker));
+    let mut buttons = Vec::new();
     for (rack, index) in places(simulation) {
-        let look = match simulation.slot(rack, index) {
+        let slot = rack.slot(index);
+        let content = simulation.content(slot);
+        let is_new = |content: &SlotContent| {
+            let kind = |content: SlotContent| (content.type_id, content.charge);
+            before.is_some_and(|before| before.content(slot).map(kind) != Some(kind(*content)))
+        };
+        let look = match content {
+            Some(content) if is_new(&content) => Look::Preview { icon: content.charge.unwrap_or(content.type_id) },
             Some(content) => look(&content),
             None if index < simulation.slots(rack) => Look::Empty,
             None => Look::Unavailable,
         };
-        let hovered = hover == Some(Target::Slot(rack, index));
+        let hovered = hover.and_then(Target::slot) == Some(slot);
         pieces.push(Piece::Slot { rack, index, look, hovered });
+        if let (Some(content), true, None) = (content, hovered, before) {
+            for (place, action) in actions(rack, &content) {
+                let sign = match action {
+                    Action::RemoveCharge | Action::Unfit => Sign::Unfit,
+                    Action::ChargeInfo | Action::Info => Sign::Info,
+                    Action::Power => Sign::Power,
+                    Action::Module => Sign::Module(content.type_id),
+                };
+                let hovered = hover == Some(Target::Action(slot, action));
+                buttons.push(Piece::Action { rack, index, place, sign, hovered });
+            }
+        }
     }
     for (kind, usage) in [(Hardpoint::Turret, simulation.turrets()), (Hardpoint::Launcher, simulation.launchers())] {
         pieces.push(Piece::Hardpoints { kind, used: usage.used as u8, total: usage.total as u8 });
@@ -108,28 +172,86 @@ pub fn of(simulation: &Simulation, hover: Option<Target>) -> Vec<Piece> {
         pieces.push(gauge(resource, Usage { used: value(used), total: value(total) }));
     }
     pieces.push(Piece::Scales);
+    pieces.extend(buttons);
     pieces
 }
 
-/// What is at a place in EVE's pixels from the middle of the wheel.
-pub fn hit(simulation: &Simulation, (x, y): (f32, f32)) -> Option<Target> {
+/// The buttons of a slot from the outside in, each with its place in the row.
+fn actions(rack: Rack, content: &SlotContent) -> impl Iterator<Item = (u8, Action)> + use<> {
+    let of_charge = [Action::RemoveCharge, Action::ChargeInfo, Action::Module].into_iter();
+    let of_charge = of_charge.filter({
+        let is_loaded = content.charge.is_some();
+        move |_| is_loaded
+    });
+    // A subsystem is always on.
+    let power = (rack != Rack::Subsystem).then_some(Action::Power);
+    of_charge.chain([Action::Unfit, Action::Info]).chain(power).enumerate().map(|(place, action)| (place as u8, action))
+}
+
+fn action_place(rack: Rack, index: u8, place: u8) -> (f32, f32) {
+    polar(slot_angle(rack, index), ACTION_RADIUS - f32::from(place) * ACTION_SIZE)
+}
+
+/// What is at a place in EVE's pixels from the middle of the wheel. The buttons are only there for the slot the
+/// pointer is on already.
+pub fn hit(simulation: &Simulation, before: Option<Target>, (x, y): (f32, f32)) -> Option<Target> {
+    if let Some((slot, (rack, index))) = before.and_then(Target::slot).and_then(|slot| Some((slot, Rack::of(slot)?)))
+        && let Some(content) = simulation.content(slot)
+    {
+        for (place, action) in actions(rack, &content) {
+            let (action_x, action_y) = action_place(rack, index, place);
+            if (x - action_x).abs().max((y - action_y).abs()) <= ACTION_SIZE / 2.0 {
+                return Some(Target::Action(slot, action));
+            }
+        }
+    }
     for (mode, angle) in modes(simulation).zip(MODE_ANGLES) {
         let (mode_x, mode_y) = polar(angle, MODE_RADIUS);
         if (x - mode_x).hypot(y - mode_y) < MODE_SIZE / 2.0 {
             return Some(Target::Mode(mode));
         }
     }
+    let slot = slot_at(simulation, (x, y))?;
+    Some(Target::Slot(slot))
+}
+
+/// A slot the ship has, or that holds something.
+pub fn slot_at(simulation: &Simulation, (x, y): (f32, f32)) -> Option<Slot> {
     if !(INNER_RADIUS..OUTER_RADIUS).contains(&x.hypot(y)) {
         return None;
     }
     let angle = x.atan2(-y).to_degrees();
     places(simulation)
+        .filter(|&(rack, index)| index < simulation.slots(rack) || simulation.content(rack.slot(index)).is_some())
         .find(|&(rack, index)| {
             let (middle, step) = (slot_angle(rack, index), layout(rack).1);
             let away = (angle - middle + 540.0).rem_euclid(360.0) - 180.0;
-            away.abs() < step / 2.0 && simulation.slot(rack, index).is_some()
+            away.abs() < step / 2.0
         })
-        .map(|(rack, index)| Target::Slot(rack, index))
+        .map(|(rack, index)| rack.slot(index))
+}
+
+/// Where the tooltip of a target goes: below it in the upper half of the wheel, and else above it.
+pub fn tooltip_place(simulation: &Simulation, target: Target) -> ((f32, f32), bool) {
+    let ((x, y), half) = match target {
+        Target::Slot(slot) => {
+            let (rack, index) = Rack::of(slot).unwrap_or((Rack::High, 0));
+            (polar(slot_angle(rack, index), SLOT_RADIUS), SLOT_SIZE / 2.0)
+        }
+        Target::Action(slot, action) => {
+            let (rack, index) = Rack::of(slot).unwrap_or((Rack::High, 0));
+            let place = simulation
+                .content(slot)
+                .and_then(|content| actions(rack, &content).find(|&(_, one)| one == action).map(|(place, _)| place));
+            (action_place(rack, index, place.unwrap_or(0)), ACTION_SIZE / 2.0)
+        }
+        Target::Mode(mode) => {
+            let index = modes(simulation).position(|one| one == mode).unwrap_or(0);
+            (polar(MODE_ANGLES[index], MODE_RADIUS), MODE_SIZE / 2.0)
+        }
+    };
+    let below = matches!(target, Target::Slot(_)) && y < 0.0;
+    ((x, if below { y + half } else { y - half }), below)
 }
 
 /// Of the first slot, and how far it is to the next, in degrees.
@@ -139,7 +261,8 @@ fn layout(rack: Rack) -> (f32, f32) {
         Rack::Medium => (54.0, 10.25),
         Rack::Low => (142.9, 10.25),
         Rack::Rig => (-73.25, 10.25),
-        Rack::Subsystem => (-126.5, 12.667),
+        // Services are below the wheel.
+        Rack::Subsystem | Rack::Service => (-126.5, 12.667),
     }
 }
 
@@ -155,7 +278,7 @@ fn places(simulation: &Simulation) -> impl Iterator<Item = (Rack, u8)> {
             .filter(move |&index| {
                 !matches!(rack, Rack::Rig | Rack::Subsystem)
                     || index < simulation.slots(rack)
-                    || simulation.slot(rack, index).is_some()
+                    || simulation.content(rack.slot(index)).is_some()
             })
             .map(move |index| (rack, index))
     })
@@ -230,6 +353,19 @@ impl Piece {
                 draw_slot(&mut canvas, textures, rack, angle, look, hovered);
                 canvas
             }
+            Self::Action { rack, index, place, sign, hovered } => {
+                let at = action_place(rack, index, place);
+                let mut canvas = Canvas::new(at, ACTION_SIZE, scale);
+                let icon = match sign {
+                    Sign::Unfit => textures.ui("icons/38_16_200"),
+                    Sign::Info => textures.ui("icons/38_16_208"),
+                    Sign::Power => textures.ui("icons/38_16_207"),
+                    Sign::Module(type_id) => textures.type_icon(type_id),
+                };
+                let opacity = if hovered || matches!(sign, Sign::Module(_)) { 1.0 } else { 0.7 };
+                canvas.square(at, ACTION_SIZE, 0.0, |u, v| fade(sample(&icon, u, v), opacity));
+                canvas
+            }
             Self::Hardpoints { kind, used, total } => {
                 let (name, angle, first, step) = match kind {
                     Hardpoint::Turret => ("iconturrethardpoint", -43.0, -38.5, 3.0),
@@ -288,15 +424,29 @@ fn draw_slot(canvas: &mut Canvas, textures: &Textures, rack: Rack, angle: f32, l
             if is_in_slot(u, v) { tint(colour, sample(&mask, u, v)[3] * opacity) } else { CLEAR }
         });
     };
+    if let Look::Preview { icon } = look {
+        masked("moduleslotfill", theme::BUTTON_ACTIVE_EDGE, 0.15);
+        masked("moduleframedots", theme::BUTTON_ACTIVE_EDGE, 1.0);
+        let icon = textures.type_icon(icon);
+        canvas.square(polar(angle, ICON_RADIUS), 48.0, 0.0, |u, v| {
+            let [red, green, blue, alpha] = sample(&icon, u, v);
+            // Cooler than what is fitted.
+            fade([0.7 * red, 0.9 * green, blue, alpha], 0.8)
+        });
+        return;
+    }
     let Look::Fitted { icon, light, activatable, ammo, mutated } = look else {
         let available = look == Look::Empty;
+        if available && hovered {
+            masked("moduleslotfill", theme::STATE_ONLINE, 0.2);
+        }
         masked("moduleframe", theme::STATE_ONLINE, if available { 0.75 } else { 0.1 });
         if available {
             let (name, size) = match rack {
                 Rack::High => ("filtericonhighslot_32", 20.0),
                 Rack::Medium => ("filtericonmediumslot_32", 20.0),
                 Rack::Low => ("filtericonlowslot", 20.0),
-                Rack::Rig | Rack::Subsystem => ("filtericonrigslot", 24.0),
+                Rack::Rig | Rack::Subsystem | Rack::Service => ("filtericonrigslot", 24.0),
             };
             let icon = ui(name);
             canvas.square(polar(angle, ICON_RADIUS), size, angle, |u, v| sample(&icon, u, v));

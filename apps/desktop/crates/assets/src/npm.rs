@@ -1,8 +1,8 @@
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
@@ -10,7 +10,10 @@ use flate2::read::GzDecoder;
 use serde::Deserialize;
 use sha2::{Digest, Sha512};
 
-const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+use crate::Progress;
+
+/// Locked by every process that reads the version it is in.
+const IN_USE: &str = "in-use";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -38,43 +41,36 @@ struct Dist {
     integrity: String,
 }
 
+/// The files of a version, which stay until nothing uses them.
+pub struct Files {
+    pub dir: PathBuf,
+    _in_use: File,
+}
+
+/// A newer version than the one cached, of which the download has started.
+pub struct Download {
+    marker: &'static str,
+    root: PathBuf,
+    version: String,
+    integrity: String,
+    size: u64,
+    body: ureq::Body,
+}
+
 impl Package {
-    /// The folder with the newest version, or the one cached when npm cannot be reached.
-    pub fn ensure(&self, cache: &Path) -> Result<PathBuf> {
+    /// The version downloaded last, if it is there.
+    pub fn cached(&self, cache: &Path) -> Option<Files> {
         let root = cache.join(self.name);
-        fs::create_dir_all(&root).with_context(|| root.display().to_string())?;
-        // Held until the end, so nothing else changes the folder at the same time.
-        let lock = fs::File::create(root.join("lock"))?;
-        lock.lock()?;
-        let current = root.join("current");
-        let cached = fs::read_to_string(&current)
-            .ok()
-            .map(|version| version.trim().to_owned())
-            .filter(|version| parse_version(version).is_some_and(|(major, ..)| major == self.major))
-            .filter(|version| self.is_complete(&root.join(version)));
-
-        if let Some(version) = &cached
-            && age(&current).is_some_and(|age| age < CHECK_EVERY)
-        {
-            return Ok(root.join(version));
-        }
-        let version = match (self.download_newest(&root), cached) {
-            (Ok(version), _) => version,
-            (Err(_), Some(version)) => return Ok(root.join(version)),
-            (Err(error), None) => {
-                return Err(error.context(format!("could not download @eveshipfit/{}", self.name)));
-            }
-        };
-        fs::write(&current, &version)?;
-        prune(&root, &version);
-        Ok(root.join(version))
+        Files::open(root.join(self.cached_version(&root)?)).ok()
     }
 
-    fn is_complete(&self, dir: &Path) -> bool {
-        dir.join(self.marker).is_file()
+    /// Asks npm for the newest version; nothing when that is the one cached.
+    pub fn check(&self, cache: &Path) -> Result<Option<Download>> {
+        self.start_download(cache).with_context(|| format!("could not download @eveshipfit/{}", self.name))
     }
 
-    fn download_newest(&self, root: &Path) -> Result<String> {
+    fn start_download(&self, cache: &Path) -> Result<Option<Download>> {
+        let root = cache.join(self.name);
         let url = format!("https://registry.npmjs.org/@eveshipfit/{}", self.name);
         let packument: Packument = serde_json::from_reader(
             agent(CHECK_TIMEOUT)
@@ -86,23 +82,67 @@ impl Package {
         )?;
         let (version, dist) =
             newest(packument, self.major).with_context(|| format!("no version {}.x is published", self.major))?;
-        let target = root.join(&version);
-        if self.is_complete(&target) {
-            return Ok(version);
+        if self.cached_version(&root).as_ref() == Some(&version) {
+            return Ok(None);
         }
+        let body = agent(DOWNLOAD_TIMEOUT).get(&dist.tarball).call()?.into_body();
+        let size = body.content_length().unwrap_or(0);
+        Ok(Some(Download { marker: self.marker, root, version, integrity: dist.integrity, size, body }))
+    }
 
-        let mut tarball = Vec::new();
-        agent(DOWNLOAD_TIMEOUT).get(&dist.tarball).call()?.into_body().into_reader().read_to_end(&mut tarball)?;
-        check_integrity(&tarball, &dist.integrity)?;
+    fn cached_version(&self, root: &Path) -> Option<String> {
+        let version = fs::read_to_string(root.join("current")).ok()?.trim().to_owned();
+        let usable = parse_version(&version)?.0 == self.major && root.join(&version).join(self.marker).is_file();
+        usable.then_some(version)
+    }
+}
 
-        // Moved into place when complete, so a download that is cut off is never used.
-        let staging = root.join("partial");
-        let _ = fs::remove_dir_all(&staging);
-        extract_dist(&tarball, &staging)?;
-        ensure!(self.is_complete(&staging), "the package lacks {}", self.marker);
-        let _ = fs::remove_dir_all(&target);
-        fs::rename(&staging, &target)?;
-        Ok(version)
+impl Files {
+    fn open(dir: PathBuf) -> Result<Self> {
+        let in_use = File::create(dir.join(IN_USE))?;
+        in_use.lock_shared()?;
+        Ok(Self { dir, _in_use: in_use })
+    }
+}
+
+impl Download {
+    /// In bytes; 0 when npm does not tell.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn finish(self, progress: &Progress) -> Result<()> {
+        let mut tarball = Vec::with_capacity(self.size as usize);
+        let mut body = self.body.into_reader();
+        let mut chunk = vec![0; 64 * 1024];
+        loop {
+            let read = body.read(&mut chunk).context("the download stopped")?;
+            if read == 0 {
+                break;
+            }
+            tarball.extend_from_slice(&chunk[..read]);
+            progress.add(read as u64);
+        }
+        check_integrity(&tarball, &self.integrity)?;
+
+        // Held until the end, so nothing else changes the folder at the same time.
+        fs::create_dir_all(&self.root).with_context(|| self.root.display().to_string())?;
+        let lock = File::create(self.root.join("lock"))?;
+        lock.lock()?;
+        let target = self.root.join(&self.version);
+        // Another window can have been faster.
+        if !target.join(self.marker).is_file() {
+            // Moved into place when complete, so a download that is cut off is never used.
+            let staging = self.root.join("partial");
+            let _ = fs::remove_dir_all(&staging);
+            extract_dist(&tarball, &staging)?;
+            ensure!(staging.join(self.marker).is_file(), "the package lacks {}", self.marker);
+            let _ = fs::remove_dir_all(&target);
+            fs::rename(&staging, &target)?;
+        }
+        fs::write(self.root.join("current"), &self.version)?;
+        prune(&self.root, &self.version);
+        Ok(())
     }
 }
 
@@ -147,17 +187,18 @@ fn extract_dist(tarball: &[u8], target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Removes the versions other than `keep`.
+/// Removes the versions other than `keep` that nothing uses.
 fn prune(root: &Path, keep: &str) {
     for entry in fs::read_dir(root).into_iter().flatten().flatten() {
-        if entry.path().is_dir() && entry.file_name() != keep {
-            let _ = fs::remove_dir_all(entry.path());
+        let dir = entry.path();
+        if !dir.is_dir() || entry.file_name() == keep {
+            continue;
+        }
+        let unused = File::create(dir.join(IN_USE)).is_ok_and(|in_use| in_use.try_lock().is_ok());
+        if unused {
+            let _ = fs::remove_dir_all(dir);
         }
     }
-}
-
-fn age(path: &Path) -> Option<Duration> {
-    SystemTime::now().duration_since(fs::metadata(path).ok()?.modified().ok()?).ok()
 }
 
 fn agent(timeout: Duration) -> ureq::Agent {
@@ -180,6 +221,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(newest(packument, 14).unwrap().1.tarball, "b");
+    }
+
+    #[test]
+    fn keeps_a_version_that_is_in_use() {
+        let root = std::env::temp_dir().join(format!("eveship-fit-prune-{}", std::process::id()));
+        for version in ["1.0.0", "1.1.0", "1.2.0"] {
+            fs::create_dir_all(root.join(version)).unwrap();
+        }
+        let used = Files::open(root.join("1.1.0")).unwrap();
+        prune(&root, "1.2.0");
+        assert!(!root.join("1.0.0").exists() && root.join("1.1.0").exists() && root.join("1.2.0").exists());
+        drop(used);
+        prune(&root, "1.2.0");
+        assert!(!root.join("1.1.0").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

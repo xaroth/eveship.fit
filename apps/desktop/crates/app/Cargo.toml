@@ -17,10 +17,13 @@ fitting.workspace = true
 futures = "0.3"
 # Exact, as every release breaks the API.
 gpui = "=0.3.0"
+# Text fields and scrollbars, which GPUI has none of.
+gpui-base = "1.1"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 hologram.workspace = true
 image.workspace = true
 rayon = "1"
+serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }

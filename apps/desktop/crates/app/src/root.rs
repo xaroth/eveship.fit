@@ -1,120 +1,127 @@
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
 
-use anyhow::{Context as _, Result};
-use assets::Assets;
-use fitting::Game;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, KeyBinding, SharedString, Window, actions, div,
-    prelude::*, px, rgb,
+    AnyView, App, ClipboardItem, Context, FocusHandle, KeyBinding, Window, actions, div, prelude::*, px, relative, rgb,
 };
 
-use crate::{ingame::Ingame, session::Session, theme};
+use crate::{
+    data::{self, Loading},
+    import::Import,
+    layout::{Layout, Shared},
+    saved::Saved,
+    session::Session,
+    textures, theme,
+    ui::{Overlays, overlays::close, u},
+};
 
-actions!(eveship_fit, [Paste]);
+/// How large the content is in EVE's pixels; the window scales it to fit.
+pub const SIZE: (f32, f32) = (1380.0, 694.0);
+const SCALES: (f32, f32) = (0.6, 3.0);
 
-pub fn bind_keys(cx: &mut App) {
+actions!(
+    eveship_fit,
+    [
+        Paste,
+        /// Closes what is on top, or stops renaming.
+        Close
+    ]
+);
+
+pub fn init(cx: &mut App) {
+    gpui_base::init(cx);
     let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
-    cx.bind_keys([KeyBinding::new(paste, Paste, None)]);
+    // Of a context, as one without goes before those of a text field.
+    cx.bind_keys([KeyBinding::new(paste, Paste, Some("Root")), KeyBinding::new("escape", Close, Some("Root"))]);
+    let fonts = [
+        include_bytes!("../fonts/NotoSans-Regular.ttf").as_slice(),
+        include_bytes!("../fonts/NotoSans-SemiBold.ttf").as_slice(),
+    ];
+    if let Err(error) = cx.text_system().add_fonts(fonts.map(Into::into).into()) {
+        eprintln!("Cannot use the font of the website: {error:#}");
+    }
 }
 
-enum Stage {
-    Loading,
-    Failed(SharedString),
-    Ready { session: Entity<Session>, layout: Entity<Ingame> },
+/// Where to keep things on this computer.
+pub struct Dirs {
+    /// EVE's data, which can be downloaded again.
+    pub cache: PathBuf,
+    /// The saved fits.
+    pub data: PathBuf,
 }
 
-/// The content of the window: a layout, once the data is there.
+/// The content of the window: a layout, with what is open above it.
 pub struct Root {
-    cache: PathBuf,
+    shared: Shared,
+    layout: AnyView,
     focus: FocusHandle,
-    stage: Stage,
+    /// Pixels of the screen for each of EVE's, which the icons are made for.
+    icon_scale: f32,
 }
 
 impl Root {
-    pub fn new(cache: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(dirs: Dirs, layout: Layout, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let mut this = Self { cache, focus, stage: Stage::Loading };
-        this.load(cx);
-        this
+        let session = cx.new(|_| Session::new(Saved::open(&dirs.data)));
+        let loading = cx.new(|_| Loading::default());
+        data::follow(dirs.cache, &session, &loading, cx);
+        let overlays = cx.new(|_| Overlays::new(focus.clone()));
+        let shared = Shared { session, loading, overlays };
+        let layout = layout.build(shared.clone(), window, cx);
+        Self { shared, layout, focus, icon_scale: 0.0 }
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
-        self.stage = Stage::Loading;
-        cx.notify();
-        let cache = self.cache.clone();
-        let loading = cx.background_spawn(async move { load(&cache) });
-        cx.spawn(async move |this, cx| {
-            let loaded = loading.await;
-            this.update(cx, |this, cx| {
-                this.stage = match loaded {
-                    Ok((assets, game)) => {
-                        let session = cx.new(|_| Session::new(game));
-                        let layout = cx.new(|cx| Ingame::new(session.clone(), assets, cx));
-                        Stage::Ready { session, layout }
-                    }
-                    Err(error) => Stage::Failed(format!("{error:#}").into()),
-                };
-                cx.notify();
-            })
-        })
-        .detach();
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().as_ref().and_then(ClipboardItem::text).unwrap_or_default();
+        if text.trim().is_empty() || self.shared.overlays.read(cx).has_dialog() {
+            return;
+        }
+        let opened = self.shared.session.update(cx, |session, cx| session.import(&text, cx));
+        if let Err(error) = opened {
+            Import::open(&self.shared, Some((text, error)), window, cx);
+        }
     }
 
-    fn paste(&mut self, cx: &mut Context<Self>) {
-        let text = cx.read_from_clipboard().as_ref().and_then(ClipboardItem::text);
-        if let (Stage::Ready { session, .. }, Some(text)) = (&self.stage, text) {
-            session.update(cx, |session, cx| session.open(&text, cx));
+    fn scale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let viewport = window.viewport_size();
+        let scale = (f32::from(viewport.width) / SIZE.0).min(f32::from(viewport.height) / SIZE.1);
+        let scale = scale.clamp(SCALES.0, SCALES.1);
+        window.set_rem_size(px(scale));
+        let icon_scale = scale * window.scale_factor();
+        if icon_scale != self.icon_scale {
+            self.icon_scale = icon_scale;
+            if let Some(textures) = cx.default_global::<textures::Current>().0.clone() {
+                textures.forget_icons(cx);
+            }
         }
     }
 
     #[cfg(test)]
-    pub fn layout(&self) -> Option<&Entity<Ingame>> {
-        match &self.stage {
-            Stage::Ready { layout, .. } => Some(layout),
-            _ => None,
-        }
+    pub fn parts(&self) -> (&Shared, &AnyView) {
+        (&self.shared, &self.layout)
     }
 }
 
-fn load(cache: &Path) -> Result<(Arc<Assets>, Arc<Game>)> {
-    let assets = Assets::load(cache)?;
-    let game = Game::new(assets.sde()?, assets.names()?).ok().context("the SDE is damaged")?;
-    Ok((Arc::new(assets), Arc::new(game)))
-}
-
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let message = |title: &'static str, detail: SharedString| {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .child(div().text_size(px(18.0)).child(title))
-                .child(div().text_color(rgb(theme::MUTED)).child(detail))
-        };
-        let content: AnyElement = match &self.stage {
-            Stage::Loading => {
-                message("Loading EVE's data", "The first start downloads about 80 MB".into()).into_any_element()
-            }
-            Stage::Failed(error) => message("Could not load EVE's data", error.clone())
-                .child(
-                    crate::ingame::button("retry", "Try again").on_click(cx.listener(|this, _, _, cx| this.load(cx))),
-                )
-                .into_any_element(),
-            Stage::Ready { layout, .. } => layout.clone().into_any_element(),
-        };
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.scale(window, cx);
         div()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+            .key_context("Root")
+            .on_action(cx.listener(|this, _: &Paste, window, cx| this.paste(window, cx)))
+            .on_action(cx.listener(|this, _: &Close, window, cx| close(&this.shared.overlays, window, cx)))
+            .relative()
             .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
             .bg(rgb(theme::BACKGROUND))
             .text_color(rgb(theme::TEXT))
-            .text_size(px(13.0))
-            .child(content)
+            .font_family("Noto Sans")
+            .text_size(u(13.0))
+            // That of the font itself, as on the website.
+            .line_height(relative(1.362))
+            .child(self.layout.clone())
+            .child(self.shared.overlays.clone())
     }
 }

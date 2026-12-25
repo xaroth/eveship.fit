@@ -1,21 +1,37 @@
+use std::sync::OnceLock;
+
 use esf_data::{Error, Names, Sde, eve};
 use esf_dogma_engine::Character;
 
+use crate::{browse::Market, rules::Restrictions};
+
 pub(crate) mod category {
+    pub const SHIP: i32 = 6;
+    pub const MODULE: i32 = 7;
+    pub const CHARGE: i32 = 8;
     pub const SKILL: i32 = 16;
+    pub const DRONE: i32 = 18;
+    pub const IMPLANT: i32 = 20;
+    pub const SUBSYSTEM: i32 = 32;
     pub const STRUCTURE: i32 = 65;
+    pub const STRUCTURE_MODULE: i32 = 66;
+    pub const FIGHTER: i32 = 87;
 }
 
 /// EVE's static data.
 pub struct Game {
     pub(crate) sde: Sde,
     pub(crate) names: Names,
+    pub(crate) restrictions: Restrictions,
+    market: OnceLock<Market>,
 }
 
 impl Game {
     /// From `sde.dat` and `names.dat`, of the same build.
     pub fn new(sde: Vec<u8>, names: Vec<u8>) -> Result<Self, Error> {
-        let game = Self { sde: Sde::new(sde)?, names: Names::new(names)? };
+        let sde = Sde::new(sde)?;
+        let restrictions = Restrictions::new(&sde);
+        let game = Self { sde, names: Names::new(names)?, restrictions, market: OnceLock::new() };
         esf_data::InfoNameSde::new(&game.sde, Some(&game.names))?;
         Ok(game)
     }
@@ -55,12 +71,35 @@ impl Game {
             .is_some_and(|effects| effects.iter().any(|effect| effect.effect_id() == effect_id))
     }
 
-    pub(crate) fn takes_charges(&self, type_id: i32) -> bool {
-        /// `chargeGroup1` to `chargeGroup5`.
-        const CHARGE_GROUPS: [i32; 5] = [604, 605, 606, 609, 610];
-        self.sde
-            .get_type(type_id)
-            .and_then(|found: eve::Type<'_>| found.dogma_attributes())
-            .is_some_and(|attributes| attributes.iter().any(|one| CHARGE_GROUPS.contains(&one.attribute_id())))
+    /// Whether more of an attribute is better; it is for one EVE says nothing about.
+    pub fn high_is_good(&self, attribute: &str) -> bool {
+        let id = self.sde.attribute_name_to_id(attribute);
+        id.and_then(|id| self.sde.get_dogma_attribute(id)).is_none_or(|found| found.high_is_good())
+    }
+
+    /// An attribute of a type by name, before any effect applies.
+    pub(crate) fn value(&self, type_id: i32, attribute: &str) -> Option<f64> {
+        let id = self.sde.attribute_name_to_id(attribute)?;
+        let attributes = self.sde.get_type(type_id)?.dogma_attributes()?;
+        attributes.iter().find(|one| one.attribute_id() == id).map(|one| f64::from(one.value()))
+    }
+
+    /// The values a type has for any of the attributes, which hold IDs.
+    pub(crate) fn values(&self, type_id: i32, attributes: &[i32]) -> impl Iterator<Item = i32> {
+        let own = self.sde.get_type(type_id).and_then(|found| found.dogma_attributes());
+        let own = own.into_iter().flatten();
+        own.filter(|one| attributes.contains(&one.attribute_id())).map(|one| one.value() as i32)
+    }
+
+    pub(crate) fn volume(&self, type_id: i32) -> f64 {
+        self.sde.get_type(type_id).and_then(|found| found.volume()).unwrap_or(0.0).into()
+    }
+
+    pub(crate) fn group(&self, id: i32) -> Option<eve::Group<'_>> {
+        self.sde.root().groups()?.lookup_by_key(id, |group, id| group.key_compare_with_value(*id))
+    }
+
+    pub(crate) fn market(&self) -> &Market {
+        self.market.get_or_init(|| Market::new(&self.sde))
     }
 }

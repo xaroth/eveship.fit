@@ -5,10 +5,41 @@ use gpui::{Rgba, rgb, rgba};
 pub const BACKGROUND: u32 = 0x0b0d0f;
 pub const SURFACE: u32 = 0x16191c;
 pub const BORDER: u32 = 0x3a3f44;
+pub const SURFACE_RAISED: u32 = 0x1f2327;
 pub const TEXT: u32 = 0xd8dde2;
 pub const MUTED: u32 = 0x8a9096;
 pub const GOOD: u32 = 0x8cc068;
 pub const BAD: u32 = 0xfb444a;
+
+pub const MENU: u32 = 0x0a0a0a;
+pub const MENU_HOVER: u32 = 0x292929;
+pub const TAB: u32 = 0x2d2e2f;
+pub const TAB_ACTIVE: u32 = 0x263d47;
+pub const INPUT: u32 = 0x0b0c0c;
+pub const INPUT_BORDER: u32 = 0x222324;
+pub const TREE_HEADER: u32 = 0x222324;
+pub const TREE_HOVER: u32 = 0x192024;
+pub const FLYABLE: u32 = 0x00cef6;
+
+pub const VIOLATION_ERROR: u32 = 0xfd2d2d;
+pub const VIOLATION_SKILL: u32 = 0xff7f00;
+pub const VIOLATION_NOTICE: u32 = TEXT;
+
+pub const BAY_HOVER: u32 = 0x161f24;
+pub const DRONE_BOX: u32 = 0x193036;
+pub const DRONE_BOX_OPEN: u32 = 0x2b4f59;
+pub const DRONE_BOX_EMPTY: u32 = 0x0d1213;
+
+pub const HISTORY: u32 = 0x070707;
+pub const HISTORY_BORDER: u32 = 0x1f1f1f;
+pub const HISTORY_ENTRY: u32 = 0x636363;
+pub const HISTORY_ENTRY_ALT: u32 = 0x888888;
+pub const HISTORY_CURRENT: u32 = 0xbfbfbf;
+
+pub const AUGMENTATION: u32 = 0x0d1213;
+pub const AUGMENTATION_HOVER: u32 = 0x1a2a2d;
+pub const AUGMENTATION_EDGE: u32 = 0x2b3337;
+pub const AUGMENTATION_FILLED_EDGE: u32 = 0x3d5960;
 
 pub const STATS_HEADER: u32 = 0x222324;
 pub const RESISTANCE: u32 = 0x1f2326;

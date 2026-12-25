@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::{Context as _, Result};
@@ -12,10 +12,13 @@ use image::RgbaImage;
 
 use crate::{session::Session, textures::render_image};
 
+/// The files of the version of the data that is in use, for the thread that draws.
+type Shelf = Arc<Mutex<Option<Arc<Assets>>>>;
+
 /// The hull in the middle of the wheel: in 3D, or a picture of it where that does not work.
 pub struct Hull {
     session: Entity<Session>,
-    assets: Arc<Assets>,
+    shelf: Shelf,
     worker: Worker,
     ship: Option<i32>,
     /// The ship at rest, also shown until the first frame is there.
@@ -33,12 +36,16 @@ pub struct Hull {
 }
 
 impl Hull {
-    pub fn new(session: Entity<Session>, assets: Arc<Assets>, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
         cx.observe(&session, |this, _, cx| this.follow(cx)).detach();
         let (sender, mut frames) = mpsc::unbounded();
-        let files = assets.clone();
+        let shelf = Shelf::default();
+        let files = shelf.clone();
         let worker = Worker::spawn(
-            move |ship| load(&files, ship),
+            move |ship| {
+                let assets = files.lock().expect("nothing panics while holding it").clone();
+                load(assets.as_deref().context("there is no data")?, ship)
+            },
             move |shot, frame| {
                 // Only fails when the window is closed.
                 let _ = sender.unbounded_send((shot, frame));
@@ -54,7 +61,7 @@ impl Hull {
         .detach();
         Self {
             session,
-            assets,
+            shelf,
             worker,
             ship: None,
             picture: None,
@@ -70,7 +77,10 @@ impl Hull {
 
     /// Shows the ship of the fit that is open.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let ship = self.session.read(cx).simulation().map(|simulation| simulation.fit().ship.type_id);
+        let session = self.session.read(cx);
+        let ship = session.simulation().map(|simulation| simulation.fit().ship.type_id);
+        let assets = session.data().map(|data| data.assets.clone());
+        *self.shelf.lock().expect("nothing panics while holding it") = assets.clone();
         if ship == self.ship {
             return;
         }
@@ -82,7 +92,8 @@ impl Hull {
         }
         cx.notify();
 
-        let Some(path) = ship.and_then(|ship| self.assets.hologram.ship(ship)?.screenshot) else { return };
+        let path = ship.zip(assets).and_then(|(ship, assets)| assets.hologram.ship(ship)?.screenshot);
+        let Some(path) = path else { return };
         let decoding = cx.background_spawn(async move { open(&path) });
         cx.spawn(async move |this, cx| {
             let Ok(mut picture) = decoding.await else { return };
@@ -124,7 +135,8 @@ impl Hull {
 
     /// Whether the ship can be shown in 3D.
     pub fn has_model(&self) -> bool {
-        self.ship.is_some_and(|ship| self.assets.hologram.ship(ship).is_some())
+        let assets = self.shelf.lock().expect("nothing panics while holding it");
+        self.ship.zip(assets.as_ref()).is_some_and(|(ship, assets)| assets.hologram.ship(ship).is_some())
     }
 
     pub fn rotates(&self) -> bool {
@@ -155,6 +167,9 @@ impl Hull {
 
     #[cfg(test)]
     pub fn is_ready(&self) -> bool {
+        if !self.has_model() {
+            return true;
+        }
         if self.rotates { self.frame.is_some() && self.moved.is_none() } else { self.picture.is_some() }
     }
 
