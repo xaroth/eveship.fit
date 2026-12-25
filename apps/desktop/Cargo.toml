@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+assets = { path = "crates/assets" }
+fitting = { path = "crates/fitting" }
+hologram = { path = "crates/hologram" }
+
+anyhow = "1"
+esf-data = "16"
+esf-dogma-engine = "16"
+esf-format = "16"
+flatbuffers = "25.2.10"
+flate2 = "1.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Compositing the wheel is slow without.
+[profile.dev.package."*"]
+opt-level = 2
+[profile.dev]
+opt-level = 1

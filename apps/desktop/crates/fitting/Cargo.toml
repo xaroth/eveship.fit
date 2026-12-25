@@ -1,0 +1,16 @@
+[package]
+name = "fitting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.23"
+esf-data.workspace = true
+esf-dogma-engine.workspace = true
+esf-format.workspace = true
+flate2.workspace = true
+
+[dev-dependencies]
+assets.workspace = true

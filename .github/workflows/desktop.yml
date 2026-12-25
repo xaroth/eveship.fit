@@ -1,0 +1,57 @@
+name: Desktop
+
+on:
+  push:
+    branches: [main]
+    paths: [apps/desktop/**, .github/workflows/desktop.yml]
+  pull_request:
+    paths: [apps/desktop/**, .github/workflows/desktop.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: apps/desktop
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install the libraries of GPUI, and a GPU in software
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev mesa-vulkan-drivers
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --workspace
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Without the tests that need a GPU.
+      - name: Test
+        run: cargo test --locked --workspace --exclude hologram
+
+      - name: Build
+        run: cargo build --locked
