@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, ElementId, IntoElement, RenderOnce, SharedString, Window, anchored, deferred, div,
+    Anchor, AnyElement, App, Div, ElementId, IntoElement, RenderOnce, SharedString, Window, anchored, deferred, div,
     prelude::*, px, relative, rgb,
 };
 
@@ -16,6 +16,7 @@ pub struct Tip {
     id: ElementId,
     content: Content,
     child: AnyElement,
+    wide: bool,
 }
 
 pub fn tip(id: impl Into<ElementId>, label: impl Into<SharedString>, child: impl IntoElement) -> Tip {
@@ -28,14 +29,26 @@ pub fn tip_with(
     content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
     child: impl IntoElement,
 ) -> Tip {
-    Tip { id: id.into(), content: Rc::new(content), child: child.into_any_element() }
+    Tip { id: id.into(), content: Rc::new(content), child: child.into_any_element(), wide: false }
+}
+
+/// A `tip_with` as wide as its content.
+pub fn tip_wide(
+    id: impl Into<ElementId>,
+    content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    child: impl IntoElement,
+) -> Tip {
+    Tip { wide: true, ..tip_with(id, content, child) }
 }
 
 impl RenderOnce for Tip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let hovered = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
         let shown = *hovered.read(cx) && !cx.has_active_drag();
-        let bubble = shown.then(|| bubble((self.content)(window, cx)));
+        let bubble = shown.then(|| {
+            let content = (self.content)(window, cx);
+            if self.wide { framed(content) } else { framed(content).max_w(u(320.0)) }
+        });
         div()
             .id(self.id)
             .relative()
@@ -50,16 +63,19 @@ impl RenderOnce for Tip {
             .children(bubble.map(|bubble| {
                 div().absolute().top_0().left(relative(0.5)).child(
                     deferred(anchored().anchor(Anchor::BottomCenter).snap_to_window_with_margin(px(4.0)).child(bubble))
-                        .with_priority(1),
+                        .with_priority(4),
                 )
             }))
     }
 }
 
 pub fn bubble(content: AnyElement) -> impl IntoElement {
+    framed(content).max_w(u(320.0))
+}
+
+fn framed(content: AnyElement) -> Div {
     div().pb(u(8.0)).child(
         div()
-            .max_w(u(320.0))
             .px(u(14.0))
             .py(u(8.0))
             .border_1()

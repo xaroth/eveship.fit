@@ -61,21 +61,72 @@ impl Simulation {
             }),
             Placement::FighterBay => {
                 let size = self.game().squadron_size(type_id);
-                if target.is_some_and(|target| target != Slot::FighterBay) {
+                let tube = match target {
+                    Some(Slot::FighterTube(index)) => Some(index).filter(|&index| self.tube_takes(type_id, index)),
+                    Some(Slot::FighterBay) => None,
+                    Some(_) => return None,
+                    None => self.free_tube(type_id),
+                };
+                if tube.is_none() && matches!(target, Some(Slot::FighterTube(_))) {
                     return None;
                 }
-                let tubes = self.ship("fighterTubes").unwrap_or(0.0) as u8;
-                let tube = (0..tubes)
-                    .map(Slot::FighterTube)
-                    .find(|&tube| self.item(tube).is_none())
-                    .filter(|_| target.is_none() && self.tube_takes(type_id));
                 Some(match tube {
-                    Some(tube) => self.with_item(new_item(type_id, tube, size, State::Active))?,
+                    Some(tube) => self.with_item(new_item(type_id, Slot::FighterTube(tube), size, State::Active))?,
                     None => self.stacked(new_item(type_id, Slot::FighterBay, size, State::Offline)),
                 })
             }
             Placement::Cargo => None,
         }
+    }
+
+    /// As `with_type`, with an item out of a bay: it leaves the bay, and what it replaces goes in.
+    /// A charge stays, as the reload.
+    pub fn with_type_from(&self, bay: Slot, type_id: i32, target: Option<Slot>) -> Option<Fit> {
+        let count = |fit: &Fit, which: &dyn Fn(Slot) -> bool| -> u32 {
+            let items = fit.items.iter().filter(|item| item.type_id == type_id && item.mutation.is_none());
+            items.filter(|item| which(item.slot)).map(|item| item.quantity).sum()
+        };
+        let stored = count(self.fit(), &|slot| slot == bay);
+        if stored == 0 || target == Some(bay) {
+            return None;
+        }
+        let mut fit = self.with_type(type_id, target)?;
+        if self.game().placement(type_id)? == Placement::Charge && target != Some(Slot::Cargo) {
+            return Some(fit);
+        }
+        let key = |item: &FitItem| (item.slot, item.type_id, item.state, item.quantity);
+        let changed = |item: &&mut FitItem| !self.fit().items.iter().any(|before| key(before) == key(item));
+        let placed = fit.items.iter_mut().find(|item| item.type_id == type_id && changed(item))?;
+        if placed.slot == bay {
+            return None;
+        }
+        let slot = placed.slot;
+        let before =
+            self.fit().items.iter().find(|item| {
+                item.slot == slot && (!is_bay(slot) || item.type_id == type_id && item.state == placed.state)
+            });
+        let kept = before.filter(|_| is_bay(slot)).map_or(0, |item| item.quantity);
+        // A squadron takes no more than the bay has.
+        let taken = (placed.quantity - kept).min(stored);
+        placed.quantity = kept + taken;
+        let mut left = taken;
+        // Drones that are not in space go first.
+        for state in [State::Offline, State::Active] {
+            for item in &mut fit.items {
+                let is_off = item.state == State::Offline;
+                let stored = item.slot == bay && item.type_id == type_id && item.mutation.is_none();
+                if stored && is_off == (state == State::Offline) {
+                    let out = item.quantity.min(left);
+                    item.quantity -= out;
+                    left -= out;
+                }
+            }
+        }
+        fit.items.retain(|item| item.quantity > 0);
+        if let Some(replaced) = before.filter(|_| !is_bay(slot)) {
+            stack(&mut fit, FitItem { slot: bay, charge: None, state: State::Offline, ..replaced.clone() });
+        }
+        Some(fit)
     }
 
     fn with_charge(&self, charge: i32, target: Option<Slot>) -> Option<Fit> {
@@ -93,11 +144,11 @@ impl Simulation {
         changed.then_some(fit)
     }
 
-    /// In place of what is in its slot; the same type already there stays as it is.
+    /// In place of what is in its slot; as many of the same type already there stay as they are.
     fn with_item(&self, item: FitItem) -> Option<Fit> {
         let mut fit = self.fit().clone();
         match fit.items.iter_mut().find(|existing| existing.slot == item.slot) {
-            Some(existing) if existing.type_id == item.type_id => return None,
+            Some(existing) if (existing.type_id, existing.quantity) == (item.type_id, item.quantity) => return None,
             Some(existing) => *existing = item,
             None => fit.items.push(item),
         }
@@ -117,11 +168,19 @@ impl Simulation {
         Some(fit)
     }
 
-    /// Moves a module to another slot of its rack, and what is there back; or puts a copy there.
+    /// Moves a module to another slot of its rack, or a squadron to another tube, and what is there back.
+    /// With `copy`, a module also stays where it is.
     pub fn with_moved(&self, from: Slot, to: Slot, copy: bool) -> Option<Fit> {
-        let (from_rack, _) = Rack::of(from)?;
-        let (to_rack, _) = Rack::of(to)?;
-        if from == to || from_rack != to_rack || from_rack == Rack::Subsystem {
+        let launched = matches!((from, to), (Slot::FighterTube(_), Slot::FighterTube(index)) if index < self.tubes());
+        let copy = copy && !launched;
+        if !launched {
+            let (from_rack, _) = Rack::of(from)?;
+            let (to_rack, _) = Rack::of(to)?;
+            if from_rack != to_rack || from_rack == Rack::Subsystem {
+                return None;
+            }
+        }
+        if from == to {
             return None;
         }
         let mut fit = self.fit().clone();
@@ -168,6 +227,25 @@ impl Simulation {
         self.with_removed(|item| item.slot == slot, true)
     }
 
+    /// Into the fighter bay.
+    pub fn with_unloaded(&self, tube: u8) -> Option<Fit> {
+        let mut fit = self.without(Slot::FighterTube(tube))?;
+        let squadron = self.item(Slot::FighterTube(tube))?.clone();
+        stack(&mut fit, FitItem { slot: Slot::FighterBay, state: State::Offline, ..squadron });
+        Some(fit)
+    }
+
+    /// Up to a full squadron; without fighters it is gone.
+    pub fn with_squadron_size(&self, tube: u8, quantity: u32) -> Option<Fit> {
+        let slot = Slot::FighterTube(tube);
+        let size = self.game().squadron_size(self.item(slot)?.type_id);
+        if quantity == 0 {
+            self.without(slot)
+        } else {
+            self.with_changed(slot, |item| item.quantity = quantity.min(size))
+        }
+    }
+
     /// Without its modules, drones and fighters; they go in the cargo with `keep`.
     pub fn with_stripped(&self, keep: bool) -> Option<Fit> {
         let stays = |slot| match slot {
@@ -198,7 +276,64 @@ impl Simulation {
     }
 
     pub fn without_in_bay(&self, bay: Slot, type_id: i32) -> Option<Fit> {
-        self.with_removed(|item| in_bay(item.slot, bay) && item.type_id == type_id, false)
+        self.with_removed(|item| item.slot == bay && item.type_id == type_id && item.mutation.is_none(), false)
+    }
+
+    /// The quantity of one item, by its place in the fit, like a mutated one in the cargo; without any it is gone.
+    pub fn with_item_quantity(&self, at: usize, quantity: u32) -> Option<Fit> {
+        let mut fit = self.fit().clone();
+        if fit.items.get(at)?.quantity == quantity {
+            return None;
+        }
+        if quantity == 0 {
+            fit.items.remove(at);
+        } else {
+            fit.items[at].quantity = quantity;
+        }
+        Some(fit)
+    }
+
+    /// As `with_type_from`, for the item of a bay at a place in the fit, so that a mutated one keeps its roll: a module
+    /// goes where its base type would, and a drone into the drone bay.
+    pub fn with_bay_item(&self, at: usize, target: Option<Slot>) -> Option<Fit> {
+        let item = self.fit().items.get(at).filter(|item| is_bay(item.slot))?;
+        let bay = item.slot;
+        let Some(mutation) = &item.mutation else { return self.with_type_from(bay, item.type_id, target) };
+        let placement = self.game().placement(mutation.base)?;
+        if target == Some(bay) {
+            return None;
+        }
+        let mut left = self.fit().clone();
+        left.items[at].quantity -= 1;
+        let mut moved = FitItem { quantity: 1, ..item.clone() };
+        match placement {
+            Placement::DroneBay if bay != Slot::DroneBay => {
+                if target.is_some_and(|target| target != Slot::DroneBay) || self.drone_bay().total == 0.0 {
+                    return None;
+                }
+                moved.slot = Slot::DroneBay;
+                moved.state = if self.drone_room(mutation.base) > 0 { State::Active } else { State::Offline };
+                left.items.push(moved);
+            }
+            Placement::Rack(rack) => {
+                let slot = match target {
+                    Some(target) => Some(target).filter(|&slot| Rack::of(slot).is_some_and(|(into, _)| into == rack)),
+                    None => self.free_slot(rack).map(|index| rack.slot(index)),
+                }?;
+                moved.slot = slot;
+                moved.state = State::Active;
+                match left.items.iter().position(|item| item.slot == slot) {
+                    Some(there) => {
+                        let replaced = std::mem::replace(&mut left.items[there], moved);
+                        stack(&mut left, FitItem { slot: bay, charge: None, state: State::Offline, ..replaced });
+                    }
+                    None => left.items.push(moved),
+                }
+            }
+            _ => return None,
+        }
+        left.items.retain(|item| item.quantity > 0);
+        Some(left)
     }
 
     /// How many of a type are in a bay; of new drones, those there is room for are in space.
@@ -218,16 +353,17 @@ impl Simulation {
     }
 
     fn drones(&self, type_id: i32) -> (u32, u32) {
-        let drones = self.fit().items.iter().filter(|item| item.slot == Slot::DroneBay && item.type_id == type_id);
+        let items = self.fit().items.iter();
+        let drones = items.filter(|item| is_unmutated(item, Slot::DroneBay, type_id));
         drones.fold((0, 0), |(total, active), item| {
             (total + item.quantity, active + if item.state == State::Active { item.quantity } else { 0 })
         })
     }
 
-    /// The stacks of a type become one that is active and one that is not, where the first one was.
+    /// The unmutated stacks of a type become one that is active and one that is not, where the first one was.
     fn with_stacks(&self, bay: Slot, type_id: i32, quantity: u32, active: u32) -> Option<Fit> {
         let mut fit = self.fit().clone();
-        let is_it = |item: &FitItem| item.slot == bay && item.type_id == type_id;
+        let is_it = |item: &FitItem| is_unmutated(item, bay, type_id);
         let at = fit.items.iter().position(is_it)?;
         fit.items.retain(|item| !is_it(item));
         let stacks = [(active, State::Active), (quantity - active, State::Offline)];
@@ -245,6 +381,11 @@ impl Simulation {
         fit.ship.mode = Some(mode);
         fit
     }
+}
+
+/// A mutated item is one of a kind, so what is done to a type leaves it.
+fn is_unmutated(item: &FitItem, slot: Slot, type_id: i32) -> bool {
+    item.slot == slot && item.type_id == type_id && item.mutation.is_none()
 }
 
 fn in_bay(slot: Slot, bay: Slot) -> bool {

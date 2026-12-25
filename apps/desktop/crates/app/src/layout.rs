@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use gpui::{AnyView, App, AppContext as _, Entity, Window};
 
-use crate::{data::Loading, ingame::Ingame, session::Session, ui::Overlays};
+use crate::{clients::Clients, data::Loading, ingame::Ingame, prices::Prices, session::Session, ui::Overlays};
 
 /// What every layout is given, and shares with the others.
 #[derive(Clone)]
@@ -8,6 +10,8 @@ pub struct Shared {
     pub session: Entity<Session>,
     pub loading: Entity<Loading>,
     pub overlays: Entity<Overlays>,
+    pub prices: Entity<Prices>,
+    pub clients: Arc<dyn Clients>,
 }
 
 /// How the window is laid out. What must survive a switch to another layout belongs in the `Session`.

@@ -5,7 +5,8 @@ use std::sync::{Arc, OnceLock};
 
 use fitting::format::{Rounding, clock, number};
 use fitting::{
-    Fit, Game, ImportError, Key, Node, Rack, Refusal, Simulation, Slot, State, Tab, Usage, empty_fit, is_same,
+    DamageProfile, Fit, Game, ImportError, Key, Node, Rack, Refusal, Simulation, Slot, State, Tab, Usage, empty_fit,
+    is_same,
 };
 
 const RIFTER: &str = include_str!("rifter.eft");
@@ -69,7 +70,7 @@ fn reads_links_and_other_languages() {
     let game = game();
     let ship = |text: &str| game.import(text, game.all_skills()).map(|fit| fit.ship.type_id);
     assert_eq!(ship("https://eveship.fit/?fit=dna:587:2873;1::"), Ok(587));
-    assert_eq!(ship("https://eveship.fit/?fit=killmail:1/ab"), Err(ImportError::Killmail));
+    assert_eq!(ship("https://eveship.fit/?fit=killmail:1/ab"), Err(ImportError::Killmail("1/ab".into())));
     assert!(matches!(ship("hello"), Err(ImportError::Invalid(_))));
 }
 
@@ -209,4 +210,17 @@ fn writes_fits_it_can_read_again() {
     for text in [game.to_eft(fit.fit()), game.to_esf(fit.fit()), game.to_link(fit.fit())].map(Option::unwrap) {
         assert!(is_same(&sorted(&fly(&game, &text)), &sorted(&fit)), "{text}");
     }
+}
+
+#[test]
+fn takes_the_damage_of_a_profile() {
+    let game = game();
+    let fit = game.import(RIFTER, game.all_skills()).unwrap();
+    let em = DamageProfile { em: 1.0, explosive: 0.0, kinetic: 0.0, thermal: 0.0 };
+    let under = Simulation::under(game.clone(), fit, Arc::new(game.all_skills()), Some(em));
+    let ehp = |simulation: &Simulation| number(simulation.ship("ehp").unwrap(), 0, Rounding::Down);
+    assert_ne!(ehp(&under), ehp(&rifter(&game)));
+    // What follows from it is under the same, and the fit does not have it.
+    assert_eq!(ehp(&under.of(under.fit().clone())), ehp(&under));
+    assert_eq!(under.fit().environment.damage_profile, DamageProfile::default());
 }

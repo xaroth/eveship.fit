@@ -1,10 +1,11 @@
-use fitting::{Rack, Simulation, Slot, State};
+use fitting::{Rack, Simulation, Slot, State, Subject};
 use gpui::{
     ClickEvent, Context, DragMoveEvent, IntoElement, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*,
 };
 
 use super::{
     dragged::{Dragged, Onto, copies},
+    info::{self, Side},
     slot,
 };
 use crate::{
@@ -86,7 +87,7 @@ impl Services {
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             let session = &this.shared.session;
                             let Some(current) = session.read(cx).simulation() else { return };
-                            let entries = slot::menu(session, current, slot);
+                            let entries = slot::menu(session, current, slot, event.position);
                             this.shared
                                 .overlays
                                 .update(cx, |overlays, cx| overlays.open_menu(event.position, entries, cx));
@@ -116,7 +117,14 @@ impl Services {
             (label, button)
         };
         let unfit = action("unfit", "icons/38_16_200", "Unfit Module");
-        let info = action("info", "icons/38_16_208", "Show Info (not implemented yet)");
+        let info = action("info", info::ICON, "Show Info");
+        let type_id = content.type_id;
+        let show = cx.listener(move |this: &mut Self, event: &ClickEvent, window: &mut Window, cx| {
+            let session = &this.shared.session;
+            let Some(current) = session.read(cx).simulation() else { return };
+            let Some(at) = current.fit().items.iter().position(|item| item.slot == slot) else { return };
+            info::show(session, (type_id, Subject::Item(at)), event.position(), Side::Right, window, cx);
+        });
         let power = action("power", "icons/38_16_207", slot::power_label(content.state));
         let edit = |change: fn(&Simulation, Slot) -> Option<fitting::Fit>| {
             cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx| {
@@ -133,7 +141,7 @@ impl Services {
             .invisible()
             .group_hover(group, |style| style.visible())
             .child(tip(("unfit-tip", usize::from(index)), unfit.0, unfit.1.on_click(edit(Simulation::without))))
-            .child(tip(("info-tip", usize::from(index)), info.0, info.1))
+            .child(tip(("info-tip", usize::from(index)), info.0, info.1.on_click(show)))
             .child(tip(("power-tip", usize::from(index)), power.0, power.1.on_click(edit(slot::toggled_power))));
         place.child(tip_with(("service-tip", usize::from(index)), tooltip, body)).child(actions)
     }

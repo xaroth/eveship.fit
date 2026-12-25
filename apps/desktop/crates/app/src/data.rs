@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use assets::{Assets, Progress};
-use fitting::Game;
+use fitting::{Game, Texts};
 use gpui::{App, AppContext as _, AsyncApp, Entity, SharedString, WeakEntity};
 
 use crate::{session::Session, textures::Textures};
@@ -19,6 +19,7 @@ const SHOW_EVERY: Duration = Duration::from_millis(100);
 #[derive(Clone)]
 pub struct Data {
     pub game: Arc<Game>,
+    pub texts: Arc<Texts>,
     pub assets: Arc<Assets>,
     pub textures: Arc<Textures>,
 }
@@ -27,8 +28,14 @@ impl Data {
     fn open(dir: &Path) -> Result<Option<Self>> {
         let Some(assets) = Assets::cached(dir)? else { return Ok(None) };
         let game = Game::new(assets.sde()?, assets.names()?).ok().context("the SDE is damaged")?;
+        let texts = Texts::new(assets.texts()?).context("the texts are damaged")?;
         let assets = Arc::new(assets);
-        Ok(Some(Self { game: Arc::new(game), textures: Arc::new(Textures::new(assets.clone())), assets }))
+        Ok(Some(Self {
+            game: Arc::new(game),
+            texts: Arc::new(texts),
+            textures: Arc::new(Textures::new(assets.clone())),
+            assets,
+        }))
     }
 }
 

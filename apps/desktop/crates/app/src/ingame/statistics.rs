@@ -1,28 +1,26 @@
 use std::collections::HashSet;
 
-use fitting::Simulation;
 use fitting::format::{Rounding, clock, duration, hitpoints, number};
+use fitting::{Simulation, Slot};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, IntoElement, PathBuilder, Window, canvas, div, point, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, Entity, IntoElement, PathBuilder, Window, canvas, div, point, prelude::*, px,
     relative, rgb,
 };
 
+use super::{
+    price::price,
+    profiles::{Picker, damage_icons, damage_shares},
+};
 use crate::{
+    damage_profiles::UNIFORM,
     layout::Shared,
     theme,
-    ui::{Entry, texture, tip, u},
+    ui::{Entry, action, texture, tip, u},
 };
 
 pub const WIDTH: f32 = 280.0;
 
 const DAMAGE_TYPES: [&str; 4] = ["em", "thermal", "kinetic", "explosive"];
-const DAMAGE_NAMES: [&str; 4] = ["EM", "Thermal", "Kinetic", "Explosive"];
-const DAMAGE_ICONS: [&str; 4] = [
-    "classes/fitting/statsicons/emresistance",
-    "classes/fitting/statsicons/thermalresistance",
-    "classes/fitting/statsicons/kineticresistance",
-    "classes/fitting/statsicons/explosiveresistance",
-];
 
 /// The ways a ship gets its hitpoints back: the attribute, icon and label of each.
 const REPAIRS: [(&str, &str, &str); 4] = [
@@ -40,6 +38,7 @@ pub struct Statistics {
     closed: HashSet<&'static str>,
     /// Of `REPAIRS`.
     repair: usize,
+    profile: Entity<Picker>,
 }
 
 struct Section {
@@ -119,7 +118,9 @@ fn grid<const N: usize>(stats: [Div; N]) -> AnyElement {
 impl Statistics {
     pub fn new(shared: Shared, cx: &mut Context<Self>) -> Self {
         cx.observe(&shared.session, |_, _, cx| cx.notify()).detach();
-        Self { shared, closed: HashSet::new(), repair: PASSIVE_RECHARGE }
+        cx.observe(&shared.prices, |_, _, cx| cx.notify()).detach();
+        let profile = cx.new(|_| Picker::new(shared.clone()));
+        Self { shared, closed: HashSet::new(), repair: PASSIVE_RECHARGE, profile }
     }
 
     fn capacitor(&self, values: &Values) -> Section {
@@ -227,19 +228,13 @@ impl Statistics {
         let shield = div().line_height(relative(1.35)).child(shield).when(!is_structure, |lines| {
             lines.child(values.text("shieldRechargeRate", |value| number(value / 1000.0, 0, Rounding::Down) + " s"))
         });
-        let shares = DAMAGE_ICONS.into_iter().zip(DAMAGE_NAMES).zip(theme::DAMAGE).map(|((icon, name), colour)| {
-            let share = div()
-                .w(u(40.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(u(1.0))
-                .child(texture(icon, 22.0))
-                .child(div().w_full().h(u(3.0)).bg(rgb(colour)));
-            tip(name, format!("{name}: 25 % of incoming damage"), share)
-        });
+        let current = self.shared.session.read(cx).profiles().current().map_or(UNIFORM, |one| one.profile);
+        let icons =
+            row().h(u(26.0)).child(div().flex_1().min_w_0().flex().child(picker)).children(damage_icons(&current));
+        let shares = row().h(u(4.0)).items_start().child(div().flex_1()).children(damage_shares(&current));
         let content = div()
-            .child(row().child(div().flex_1().min_w_0().flex().child(picker)).children(shares))
+            .child(icons)
+            .child(shares)
             .child(layer(
                 stat("classes/fitting/statsicons/shieldhp", "Shield Hitpoints / Recharge Time", shield),
                 "shield",
@@ -252,14 +247,14 @@ impl Statistics {
                 stat("classes/fitting/statsicons/structurehp", "Structure Hitpoints", values.text("hp", hitpoints)),
                 "",
             ));
-        let profile = tip(
-            "profile",
-            "Damage profile (picking another is not implemented yet)",
-            div().flex().items_center().gap(u(3.0)).child("Uniform").child(texture("shared/triangledown", 8.0)),
-        );
         Section {
             title: "Defense",
-            summary: div().flex().gap(u(10.0)).child(profile).child(values.down("ehp", " ehp")).into_any_element(),
+            summary: div()
+                .flex()
+                .gap(u(8.0))
+                .child(self.profile.clone())
+                .child(values.down("ehp", " ehp"))
+                .into_any_element(),
             content: content.into_any_element(),
         }
     }
@@ -365,6 +360,32 @@ impl Statistics {
         }
     }
 
+    fn fighters(&self, values: &Values, cx: &Context<Self>) -> Section {
+        let (mut full, mut partial) = (0, 0);
+        if let Some(shown) = values.shown {
+            let squadrons = shown.fit().items.iter().filter_map(|item| match item.slot {
+                Slot::FighterTube(index) => shown.squadron(index),
+                _ => None,
+            });
+            for squadron in squadrons {
+                if squadron.quantity >= squadron.size {
+                    full += 1;
+                } else {
+                    partial += 1;
+                }
+            }
+        }
+        let lines = div().child(format!("{full} Full Squadrons")).child(format!("{partial} Partial Squadrons"));
+        let manage = action("manage-fighters", "Manage", true).h(u(30.0)).min_w(u(0.0)).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.shared.session.update(cx, |session, cx| session.manage_fighters(cx));
+            },
+        ));
+        let content =
+            div().flex().items_center().justify_between().py(u(4.0)).pl(u(4.0)).pr(u(10.0)).child(lines).child(manage);
+        Section { title: "Fighters", summary: div().into_any_element(), content: content.into_any_element() }
+    }
+
     fn fuel(&self, values: &Values) -> Section {
         let per_day = |simulation: &Simulation| simulation.fuel() * 24.0;
         let (now, was) = (values.shown.map_or(0.0, per_day), values.before.map(per_day));
@@ -417,18 +438,23 @@ impl Render for Statistics {
         let mut sections =
             vec![self.capacitor(&values), self.offense(&values), self.defense(&values, cx), self.targeting(&values)];
         if values.shown.is_some_and(Simulation::is_structure) {
-            sections.push(self.fuel(&values));
+            sections.extend([self.fighters(&values, cx), self.fuel(&values)]);
         } else {
-            sections.extend([self.navigation(&values), self.drones(&values)]);
+            let has_fighters = values.shown.is_some_and(|shown| shown.fighter_bay().total > 0.0);
+            let last = if has_fighters { self.fighters(&values, cx) } else { self.drones(&values) };
+            sections.extend([self.navigation(&values), last]);
         }
-        div()
+        let sections = div()
             .id("statistics")
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(u(4.0))
-            .children(sections.into_iter().map(|section| self.section(section, cx)))
+            .children(sections.into_iter().map(|section| self.section(section, cx)));
+        let price = price(self.shared.prices.read(cx).fit(), session.game());
+        div().size_full().flex().flex_col().child(sections).child(price)
     }
 }
 

@@ -1,22 +1,55 @@
 //! Drives the whole app without a display. Needs a GPU, or lavapipe; downloads the data the first time.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use fitting::{Slot, State};
+use anyhow::{Context as _, Result};
+use fitting::{Slot, State, Subject};
 use gpui::{
     AppContext, ClipboardItem, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, WindowHandle, point, px, size,
 };
 
 use crate::{
+    clients::Clients,
     ingame::{Ingame, browser::Listing},
     layout::{Layout, Shared},
     root::{self, Dirs, Root},
 };
 
 const RIFTER: &str = include_str!("../../fitting/tests/rifter.eft");
+
+/// Answers from what it is given, and is offline for the rest, so that no test goes online.
+#[derive(Default)]
+struct Fake {
+    market: Option<online::MarketPrices>,
+    /// What zKillboard says each type costs.
+    zkillboard: Option<f64>,
+    killmail: Option<&'static str>,
+    /// Of zKillboard.
+    asked: Mutex<Vec<i32>>,
+}
+
+impl Clients for Fake {
+    fn killmail(&self, _: &str) -> Result<String> {
+        self.killmail.map(str::to_owned).context("offline")
+    }
+
+    fn market_prices(&self) -> Result<online::MarketPrices> {
+        self.market.clone().context("offline")
+    }
+
+    fn price(&self, type_id: i32) -> Result<Option<f64>> {
+        self.asked.lock().unwrap().push(type_id);
+        Ok(Some(self.zkillboard.context("offline")?))
+    }
+
+    fn known_price(&self, type_id: i32) -> Option<Option<f64>> {
+        self.asked.lock().unwrap().contains(&type_id).then_some(self.zkillboard)
+    }
+}
 
 struct Driver {
     cx: HeadlessAppContext,
@@ -30,6 +63,14 @@ impl Driver {
     }
 
     fn with_cache(name: &str, cache: std::path::PathBuf) -> Self {
+        Self::with(name, cache, Arc::default())
+    }
+
+    fn online(name: &str, clients: Arc<Fake>) -> Self {
+        Self::with(name, Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/eve-data"), clients)
+    }
+
+    fn with(name: &str, cache: std::path::PathBuf, clients: Arc<Fake>) -> Self {
         let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("DejaVu Sans"));
         let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), gpui_platform::current_headless_renderer);
         let data = std::env::temp_dir().join(format!("eveship-fit-{name}-{}", std::process::id()));
@@ -37,7 +78,7 @@ impl Driver {
         let dirs = Dirs { cache, data: data.clone() };
         let window = cx
             .open_window(size(px(root::SIZE.0), px(root::SIZE.1)), |window, cx| {
-                cx.new(|cx| Root::new(dirs, Layout::default(), window, cx))
+                cx.new(|cx| Root::new(dirs, clients, Layout::default(), window, cx))
             })
             .unwrap();
         cx.run_until_parked();
@@ -360,4 +401,440 @@ fn renames_and_saves_a_fit() {
     driver.click(at(59.0, below(2.2).y.into()), none);
     driver.settle();
     driver.screenshot("app-fits");
+}
+
+/// The top of the row the keys are on, by the colour behind it.
+fn marked(shot: &image::RgbaImage) -> Option<u32> {
+    let hover = image::Rgba([0x19, 0x20, 0x24, 0xff]);
+    (170..660).find(|&y| *shot.get_pixel(600, 2 * y) == hover)
+}
+
+#[test]
+fn walks_the_item_browser_with_the_keys() {
+    let mut driver = Driver::start("keys");
+    driver.settle();
+    let keys = |driver: &mut Driver, keys: &[&'static str]| keys.iter().for_each(|key| driver.key(key));
+
+    // Frigate, Minmatar, Rifter and what is saved for it.
+    driver.search("rifter");
+    keys(&mut driver, &["down"]);
+    assert_eq!(marked(&driver.screenshot("app-keys-first")), Some(172));
+    keys(&mut driver, &["enter", "down", "right", "right"]);
+    assert_eq!(marked(&driver.screenshot("app-keys-hull")), Some(220));
+    keys(&mut driver, &["right", "right"]);
+    assert_eq!(marked(&driver.screenshot("app-keys-leaf")), Some(252));
+    keys(&mut driver, &["shift-up"]);
+    assert_eq!(marked(&driver.screenshot("app-keys-leaf")), Some(252));
+    keys(&mut driver, &["left"]);
+    assert_eq!(marked(&driver.screenshot("app-keys-parent")), Some(220));
+    keys(&mut driver, &["end"]);
+    assert_eq!(marked(&driver.screenshot("app-keys-end")), Some(252));
+    keys(&mut driver, &["home", "up"]);
+    assert_eq!(marked(&driver.screenshot("app-keys-search")), None);
+    // Typing is back in the search, which leaves nothing to find.
+    keys(&mut driver, &["x"]);
+    driver.screenshot("app-keys-typed");
+
+    // A list longer than the room scrolls to the row.
+    keys(&mut driver, &["ctrl-a", "backspace", "down", "end"]);
+    let last = marked(&driver.screenshot("app-keys-scrolled")).unwrap();
+    assert!(last > 400, "the last row is at {last}");
+    keys(&mut driver, &["home"]);
+    assert_eq!(marked(&driver.screenshot("app-keys-home")), Some(172));
+
+    // A click leaves no mark, and the keys go on from its row.
+    driver.click(below(1.0), Modifiers::default());
+    driver.move_to(point(px(1200.0), px(600.0)), false);
+    assert_eq!(marked(&driver.screenshot("app-keys-clicked")), None);
+    keys(&mut driver, &["left", "down"]);
+    assert!(marked(&driver.screenshot("app-keys-after-click")).is_some());
+
+    driver.paste("[Rifter, Test]");
+    driver.settle();
+    driver.show(Listing::Modules);
+    driver.search("damage control ii");
+    // After the assault one.
+    keys(&mut driver, &["down", "down"]);
+    driver.screenshot("app-keys-module");
+    keys(&mut driver, &["enter"]);
+    assert_eq!(driver.type_in(Slot::Low(0)).as_deref(), Some("Damage Control II"));
+    keys(&mut driver, &["space"]);
+    driver.settle();
+    driver.screenshot("app-keys-fitted");
+    driver.paste("[Vexor, Test]");
+    driver.settle();
+    assert_eq!(driver.ship(), Some(626));
+}
+
+#[test]
+fn launches_and_manages_fighters() {
+    let mut driver = Driver::start("fighters");
+    driver.settle();
+    let none = Modifiers::default();
+    let at = |x: f32, y: f32| point(px(x), px(y));
+    let squadron = |driver: &mut Driver, tube| {
+        let (shared, _) = driver.parts();
+        driver.cx.update(|cx| shared.session.read(cx).simulation().unwrap().squadron(tube).map(|one| one.quantity))
+    };
+    let elsewhere = at(1200.0, 600.0);
+    driver.paste("[Thanatos, Test]");
+    driver.settle();
+    driver.click(at(436.0, 660.0), none);
+    driver.screenshot("fighters-empty");
+
+    // The first tube, which shows the fighters in the item browser; the bay stays open for that.
+    driver.click(at(475.0, 515.0), none);
+    driver.search("templar ii");
+    driver.double_click(FIRST_ROW);
+    driver.move_to(elsewhere, false);
+    driver.settle();
+    driver.screenshot("fighters-launched");
+    assert_eq!(squadron(&mut driver, 0), Some(6));
+
+    // Over the second tube, and then into it.
+    let second = at(563.0, 474.0);
+    driver.drag(FIRST_ROW, second);
+    driver.settle();
+    driver.screenshot("fighters-preview");
+    assert_eq!(squadron(&mut driver, 1), None);
+    driver.drop(second);
+    assert_eq!(squadron(&mut driver, 1), Some(6));
+
+    // The - of the first tube.
+    driver.click(at(465.0, 535.0), none);
+    assert_eq!(squadron(&mut driver, 0), Some(5));
+    driver.drag(second, at(651.0, 474.0));
+    driver.drop(at(651.0, 474.0));
+    assert_eq!((squadron(&mut driver, 1), squadron(&mut driver, 2)), (None, Some(6)));
+    driver.move_to(at(475.0, 474.0), false);
+    driver.settle();
+    driver.screenshot("fighters-resized");
+
+    driver.press(at(475.0, 474.0), MouseButton::Right, none, 1);
+    driver.screenshot("fighters-menu");
+    driver.click(at(520.0, 490.0), none);
+    assert_eq!(squadron(&mut driver, 0), None);
+    driver.settle();
+    driver.screenshot("fighters-unloaded");
+
+    // From the row in the bay back into the first tube.
+    let (row, first) = (at(525.0, 570.0), at(475.0, 474.0));
+    driver.drag(row, first);
+    driver.drop(first);
+    assert_eq!(squadron(&mut driver, 0), Some(5));
+
+    driver.key("escape");
+    driver.screenshot("fighters-closed");
+    // Manage, in the statistics, opens the bay again: its first tube is there to be emptied.
+    driver.click(at(1328.0, 589.0), none);
+    driver.move_to(elsewhere, false);
+    driver.settle();
+    driver.screenshot("fighters-manage");
+    driver.click(at(505.0, 441.0), none);
+    assert_eq!(squadron(&mut driver, 0), None);
+
+    // What is in the cargo previews on hover, and a double click fits it.
+    driver.key("escape");
+    driver.paste("[Thanatos, Test]\n\nDrone Damage Amplifier II x1");
+    driver.settle();
+    driver.click(at(436.0, 586.0), none);
+    let row = at(620.0, 496.0);
+    driver.move_to(row, false);
+    driver.settle();
+    driver.screenshot("fighters-cargo");
+    assert_eq!(driver.type_in(Slot::Low(0)), None);
+    driver.press(row, MouseButton::Right, none, 1);
+    driver.screenshot("fighters-cargo-menu");
+    driver.key("escape");
+    driver.double_click(row);
+    assert_eq!(driver.type_in(Slot::Low(0)).as_deref(), Some("Drone Damage Amplifier II"));
+}
+
+#[test]
+fn prices_the_fit() {
+    let rifter = 587;
+    let clients = Arc::new(Fake {
+        market: Some(Arc::new(HashMap::from([(rifter, 400_000.0)]))),
+        zkillboard: Some(1_000_000.0),
+        ..Fake::default()
+    });
+    let mut driver = Driver::online("prices", clients.clone());
+    driver.settle();
+    driver.paste(RIFTER);
+    driver.settle();
+    let (shared, _) = driver.parts();
+    let price = driver.cx.update(|cx| shared.prices.read(cx).fit().map(|price| (price.value, price.items.clone())));
+    let (value, items) = price.expect("the fit has no price");
+    let others: u32 = items.iter().filter(|item| item.type_id != rifter).map(|item| item.quantity).sum();
+    assert_eq!(value, 400_000.0 + 1_000_000.0 * f64::from(others));
+
+    let mut asked = clients.asked.lock().unwrap().clone();
+    let count = asked.len();
+    asked.sort_unstable();
+    asked.dedup();
+    assert_eq!((asked.len(), count), (items.len() - 1, items.len() - 1));
+
+    driver.screenshot("app-price");
+    driver.move_to(point(px(1330.0), px(659.0)), false);
+    driver.screenshot("app-price-list");
+}
+
+#[test]
+fn opens_the_fit_of_a_killmail_link() {
+    let killmail = r#"{"killmail_id": 1, "victim": {"ship_type_id": 587, "items": []}}"#;
+    let mut driver = Driver::online("killmail", Arc::new(Fake { killmail: Some(killmail), ..Fake::default() }));
+    driver.settle();
+    driver.paste("https://eveship.fit/?fit=killmail:1/ab");
+    driver.settle();
+    assert_eq!(driver.ship(), Some(587));
+    let (shared, _) = driver.parts();
+    assert!(!driver.cx.update(|cx| shared.overlays.read(cx).has_dialog()));
+}
+
+#[test]
+fn says_why_a_killmail_link_cannot_be_opened() {
+    let mut driver = Driver::start("no-killmail");
+    driver.settle();
+    driver.paste("killmail:1/ab");
+    let (shared, _) = driver.parts();
+    assert!(driver.cx.update(|cx| shared.overlays.read(cx).has_dialog()));
+    driver.screenshot("app-killmail-error");
+    assert_eq!(driver.ship(), None);
+}
+
+#[test]
+fn mutates_a_module_and_a_drone() {
+    let mut driver = Driver::start("mutate");
+    driver.settle();
+    let none = Modifiers::default();
+    let at = |x: f32, y: f32| point(px(x), px(y));
+    driver.paste("[Drake, Test]\nLarge Shield Extender II");
+    driver.settle();
+    let slot = at(947.0, 172.0);
+    driver.press(slot, MouseButton::Right, none, 1);
+    driver.screenshot("mutate-menu");
+    driver.click(at(997.0, 227.0), none);
+    driver.settle();
+    driver.screenshot("mutate-module");
+    assert_eq!(driver.type_in(Slot::Medium(0)).as_deref(), Some("Large Abyssal Shield Extender"));
+
+    let (shared, layout) = driver.parts();
+    let history = |driver: &mut Driver| driver.cx.update(|cx| shared.session.read(cx).history().len());
+    let before = history(&mut driver);
+    // The bonus to the shield, previewed while it moves.
+    driver.drag(at(678.0, 372.0), at(740.0, 372.0));
+    assert!(driver.cx.update(|cx| shared.session.read(cx).is_preview()));
+    assert_eq!(history(&mut driver), before);
+    driver.drop(at(740.0, 372.0));
+    assert_eq!(history(&mut driver), before + 1);
+    driver.settle();
+    driver.screenshot("mutate-slid");
+    let rolled = driver.cx.update(|cx| {
+        let simulation = shared.session.read(cx).simulation()?;
+        let item = simulation.fit().items.iter().find(|item| item.slot == Slot::Medium(0))?;
+        Some(item.mutation.as_ref()?.attributes.values().all(|value| value.is_finite()))
+    });
+    assert_eq!(rolled, Some(true));
+
+    driver.click(at(661.0, 289.0), none);
+    driver.screenshot("mutate-picker");
+    driver.key("down");
+    driver.key("down");
+    driver.screenshot("mutate-picker-down");
+    driver.key("escape");
+    driver.click(at(569.0, 248.0), none);
+    driver.screenshot("mutate-import");
+    driver.key("escape");
+    assert!(!driver.cx.update(|cx| layout.read(cx).mutating()));
+
+    driver.paste("[Vexor, Drones]\n\n\n\n\n\nHammerhead II x7\n");
+    driver.settle();
+    driver.click(at(449.0, 661.0), none);
+    driver.press(at(606.0, 545.0), MouseButton::Right, none, 1);
+    driver.screenshot("mutate-bay-menu");
+    driver.click(at(658.0, 565.0), none);
+    driver.screenshot("mutate-drones");
+    let quantities = |driver: &mut Driver| {
+        driver.cx.update(|cx| {
+            let items = &shared.session.read(cx).simulation().unwrap().fit().items;
+            let drones = items.iter().filter(|item| item.slot == Slot::DroneBay);
+            let mut quantities: Vec<_> = drones.map(|item| (item.mutation.is_some(), item.quantity)).collect();
+            quantities.sort_unstable();
+            quantities
+        })
+    };
+    assert_eq!(quantities(&mut driver), [(true, 7)]);
+    // Only the third drone rolls.
+    driver.click(at(992.0, 400.0), none);
+    driver.click(at(1213.0, 352.0), none);
+    driver.settle();
+    driver.screenshot("mutate-drone-rolled");
+    assert_eq!(quantities(&mut driver), [(true, 1), (true, 2), (true, 4)]);
+    driver.click(at(1236.0, 352.0), none);
+    driver.screenshot("mutate-drone-more");
+    driver.click(at(1284.0, 423.0), none);
+    driver.settle();
+    driver.screenshot("mutate-drones-set");
+    assert!(driver.cx.update(|cx| layout.read(cx).mutating()));
+    assert_eq!(quantities(&mut driver), [(true, 7)]);
+}
+
+#[test]
+fn says_what_things_do() {
+    let mut driver = Driver::start("lines");
+    driver.settle();
+    driver.paste(
+        "[Vexor, Test]\nDamage Control II\n\nStasis Webifier II\n\n200mm AutoCannon II, Republic Fleet EMP S\n\nHammerhead II x5",
+    );
+    driver.settle();
+    for (name, at) in [("app-tip-turret", (-136.9, -194.7)), ("app-tip-damage-control", (143.6, 189.8))] {
+        let slot = driver.on_wheel(at);
+        driver.move_to(slot, false);
+        driver.settle();
+        driver.screenshot(name);
+    }
+    let at = |x: f32, y: f32| point(px(x), px(y));
+    let elsewhere = at(1200.0, 600.0);
+    driver.move_to(elsewhere, false);
+    driver.click(at(436.0, 660.0), Modifiers::default());
+    driver.move_to(at(520.0, 554.0), false);
+    driver.screenshot("app-tip-drone");
+
+    driver.paste("[Thanatos, Test]");
+    driver.settle();
+    driver.click(at(436.0, 660.0), Modifiers::default());
+    driver.click(at(475.0, 515.0), Modifiers::default());
+    driver.search("firbolg ii");
+    driver.double_click(FIRST_ROW);
+    driver.move_to(elsewhere, false);
+    driver.settle();
+    driver.move_to(at(475.0, 474.0), false);
+    driver.settle();
+    driver.screenshot("app-tip-squadron");
+}
+
+/// The type and subject of the open Show Info.
+fn informing(driver: &mut Driver) -> Option<(i32, Subject)> {
+    let (_, layout) = driver.parts();
+    driver.cx.update(|cx| layout.read(cx).informing(cx).map(|card| (card.asked().type_id, card.asked().subject)))
+}
+
+#[test]
+fn shows_info_on_things() {
+    let mut driver = Driver::start("info");
+    driver.settle();
+    driver.paste("[Vexor, Test]\n\n\n200mm AutoCannon II, Republic Fleet EMP S");
+    driver.settle();
+    let at = |x: f32, y: f32| point(px(x), px(y));
+    let slot = driver.on_wheel((-136.9, -194.7));
+    driver.move_to(slot, false);
+    driver.press(slot, MouseButton::Right, Modifiers::default(), 1);
+    driver.release(slot, MouseButton::Right, Modifiers::default(), 1);
+    driver.screenshot("app-info-menu");
+    driver.click(slot + at(50.0, 18.0), Modifiers::default());
+    driver.settle();
+    driver.screenshot("app-info-module");
+    let gun = informing(&mut driver).unwrap();
+    assert_eq!(gun.1, Subject::Item(0));
+
+    driver.click(at(757.0, 200.0), Modifiers::default());
+    driver.settle();
+    driver.screenshot("app-info-variations");
+    driver.move_to(at(760.0, 290.0), false);
+    driver.settle();
+    driver.screenshot("app-info-preview");
+    driver.double_click(at(760.0, 290.0));
+    driver.settle();
+    driver.screenshot("app-info-swapped");
+    assert_ne!(informing(&mut driver).unwrap().0, gun.0);
+    driver.key("escape");
+    assert_eq!(informing(&mut driver), None);
+
+    driver.click(at(427.0, 78.0), Modifiers::default());
+    driver.settle();
+    driver.screenshot("app-info-hull");
+    assert_eq!(informing(&mut driver).map(|(_, subject)| subject), Some(Subject::Hull));
+    driver.click(at(1200.0, 600.0), Modifiers::default());
+    assert_eq!(informing(&mut driver), None);
+
+    driver.show(Listing::Modules);
+    driver.search("damage control ii");
+    driver.click(at(393.0, FIRST_ROW.y.into()), Modifiers::default());
+    driver.settle();
+    driver.screenshot("app-info-browser");
+    assert_eq!(informing(&mut driver).map(|(_, subject)| subject), Some(Subject::Type));
+}
+
+#[test]
+fn tells_the_bonuses_of_a_ship() {
+    let mut driver = Driver::start("bonuses");
+    driver.settle();
+    driver.search("loki");
+    driver.click(FIRST_ROW, Modifiers::default());
+    driver.click(below(1.0), Modifiers::default());
+    driver.move_to(point(px(84.0), below(2.0).y), false);
+    driver.screenshot("app-bonuses-hull");
+
+    driver.paste("[Rifter, Test]");
+    driver.settle();
+    driver.move_to(point(px(427.0), px(78.0)), false);
+    driver.screenshot("app-bonuses-fit");
+}
+
+#[test]
+fn picks_and_makes_damage_profiles() {
+    let mut driver = Driver::start("profiles");
+    driver.settle();
+    driver.paste(RIFTER);
+    driver.settle();
+    driver.screenshot("app-profile-uniform");
+    let none = Modifiers::default();
+    let at = |x: f32, y: f32| point(px(x), px(y));
+    let picker = at(1260.0, 219.0);
+    driver.click(picker, none);
+    driver.screenshot("app-profile-menu");
+    driver.click(at(1200.0, 275.0), none);
+    driver.screenshot("app-profile-new");
+
+    let (shared, _) = driver.parts();
+    let ehp = |driver: &mut Driver| driver.cx.update(|cx| shared.session.read(cx).shown().unwrap().ship("ehp"));
+    let uniform = ehp(&mut driver);
+    driver.paste("EM only");
+    driver.click(at(585.0, 371.0), none);
+    driver.key("ctrl-a");
+    driver.paste("900");
+    driver.screenshot("app-profile-filled");
+    driver.key("enter");
+    let em = ehp(&mut driver);
+    assert!(em != uniform);
+    driver.screenshot("app-profile-picked");
+
+    // Another fit is under it too.
+    driver.cx.update(|cx| shared.session.update(cx, |session, cx| session.open(fitting::empty_fit(587), cx)));
+    driver.draw();
+    let hull = ehp(&mut driver);
+    let profiles = |driver: &mut Driver| {
+        driver.cx.update(|cx| {
+            let profiles = shared.session.read(cx).profiles();
+            (profiles.list().len(), profiles.current().map(|one| one.name.clone()))
+        })
+    };
+    assert_eq!(profiles(&mut driver), (1, Some("EM only".to_owned())));
+
+    driver.click(picker, none);
+    driver.screenshot("app-profile-menu-custom");
+    driver.click(at(1200.0, 244.0), none);
+    assert!(ehp(&mut driver) != hull);
+    assert_eq!(profiles(&mut driver), (1, None));
+
+    // The pencil of the only one of them.
+    driver.click(picker, none);
+    driver.click(at(1280.0, 270.0), none);
+    driver.screenshot("app-profile-edit");
+    driver.key("end");
+    driver.paste(" 2");
+    driver.key("enter");
+    assert_eq!(profiles(&mut driver), (1, None));
+    let renamed = driver.cx.update(|cx| shared.session.read(cx).profiles().list()[0].name.clone());
+    assert_eq!(renamed, "EM only 2");
 }

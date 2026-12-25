@@ -2,7 +2,7 @@ use std::fmt;
 
 use esf_dogma_engine::Slot;
 
-use crate::{Game, Rack, Simulation, game::category};
+use crate::{Game, Rack, Simulation, Usage, game::category};
 
 const SHIP_MODIFIERS: i32 = 1306;
 /// `subSystemSlot` numbers the subsystem slots from here, as EVE's inventory flags do.
@@ -14,15 +14,29 @@ const CAPITAL_VOLUME: f32 = 3500.0;
 const RACK_EFFECTS: [(i32, Rack); 5] =
     [(12, Rack::High), (13, Rack::Medium), (11, Rack::Low), (2663, Rack::Rig), (6306, Rack::Service)];
 
-/// What tells a fighter is of a kind, and how many tubes a hull has for that kind; for ships, and for structures.
-const FIGHTER_KINDS: [[(&str, &str); 2]; 3] = [
-    [("fighterSquadronIsLight", "fighterLightSlots"), ("fighterSquadronIsStandupLight", "fighterStandupLightSlots")],
-    [
-        ("fighterSquadronIsSupport", "fighterSupportSlots"),
-        ("fighterSquadronIsStandupSupport", "fighterStandupSupportSlots"),
-    ],
-    [("fighterSquadronIsHeavy", "fighterHeavySlots"), ("fighterSquadronIsStandupHeavy", "fighterStandupHeavySlots")],
-];
+/// Which tubes a squadron of fighters takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FighterKind {
+    Light,
+    Support,
+    Heavy,
+}
+
+impl FighterKind {
+    pub const ALL: [Self; 3] = [Self::Light, Self::Support, Self::Heavy];
+
+    /// What tells a fighter is of this kind, and how many tubes a hull has for it.
+    fn attributes(self, structure: bool) -> (&'static str, &'static str) {
+        match (self, structure) {
+            (Self::Light, false) => ("fighterSquadronIsLight", "fighterLightSlots"),
+            (Self::Light, true) => ("fighterSquadronIsStandupLight", "fighterStandupLightSlots"),
+            (Self::Support, false) => ("fighterSquadronIsSupport", "fighterSupportSlots"),
+            (Self::Support, true) => ("fighterSquadronIsStandupSupport", "fighterStandupSupportSlots"),
+            (Self::Heavy, false) => ("fighterSquadronIsHeavy", "fighterHeavySlots"),
+            (Self::Heavy, true) => ("fighterSquadronIsStandupHeavy", "fighterStandupHeavySlots"),
+        }
+    }
+}
 
 /// Where an item goes when fitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -161,16 +175,20 @@ impl Game {
                 (item.category_id() == category::STRUCTURE_MODULE) == structure
                     && (!capital || structure || self.is_set(ship, "isCapitalSize"))
             }
-            Placement::FighterBay => FIGHTER_KINDS.iter().any(|kinds| {
-                let (kind, tubes) = kinds[usize::from(structure)];
-                self.is_set(type_id, kind) && self.is_set(ship, tubes)
-            }),
+            Placement::FighterBay => self
+                .fighter_kind(type_id, structure)
+                .is_some_and(|kind| self.is_set(ship, kind.attributes(structure).1)),
             _ => true,
         }
     }
 
     fn is_set(&self, type_id: i32, attribute: &str) -> bool {
         self.value(type_id, attribute).is_some_and(|value| value != 0.0)
+    }
+
+    /// Nothing for what is not a fighter, or not one for a structure or ship.
+    fn fighter_kind(&self, type_id: i32, structure: bool) -> Option<FighterKind> {
+        FighterKind::ALL.into_iter().find(|kind| self.is_set(type_id, kind.attributes(structure).0))
     }
 
     /// How many fighters make a full squadron.
@@ -229,16 +247,26 @@ impl Simulation {
         by_count.min(by_bandwidth).max(0.0) as u32
     }
 
-    /// Whether a squadron can be launched from a tube that is empty.
-    pub(crate) fn tube_takes(&self, type_id: i32) -> bool {
-        let structure = usize::from(self.is_structure());
-        let kind_of = |type_id| {
-            FIGHTER_KINDS.iter().map(|kinds| kinds[structure]).find(|(kind, _)| self.game().is_set(type_id, kind))
-        };
-        let Some(kind) = kind_of(type_id) else { return false };
+    /// The squadrons launched of a kind.
+    pub fn tubes_of(&self, kind: FighterKind) -> Usage {
+        let structure = self.is_structure();
         let launched = self.fit().items.iter().filter(|item| matches!(item.slot, Slot::FighterTube(_)));
-        let used = launched.filter(|item| kind_of(item.type_id) == Some(kind)).count();
-        (used as f64) < self.ship(kind.1).unwrap_or(0.0)
+        let used = launched.filter(|item| self.game().fighter_kind(item.type_id, structure) == Some(kind)).count();
+        Usage { used: used as f64, total: self.ship(kind.attributes(structure).1).unwrap_or(0.0) }
+    }
+
+    /// Whether a squadron can be launched from a tube, in place of what is there.
+    pub fn tube_takes(&self, type_id: i32, index: u8) -> bool {
+        let kind_of = |type_id| self.game().fighter_kind(type_id, self.is_structure());
+        let Some(kind) = kind_of(type_id).filter(|_| index < self.tubes()) else { return false };
+        let replaced = self.item(Slot::FighterTube(index)).is_some_and(|item| kind_of(item.type_id) == Some(kind));
+        let Usage { used, total } = self.tubes_of(kind);
+        used - f64::from(u8::from(replaced)) < total
+    }
+
+    pub(crate) fn free_tube(&self, type_id: i32) -> Option<u8> {
+        (0..self.tubes())
+            .find(|&index| self.item(Slot::FighterTube(index)).is_none() && self.tube_takes(type_id, index))
     }
 }
 

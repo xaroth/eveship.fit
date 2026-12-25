@@ -22,6 +22,7 @@ gpui-base = "1.1"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 hologram.workspace = true
 image.workspace = true
+online.workspace = true
 rayon = "1"
 serde_json.workspace = true
 

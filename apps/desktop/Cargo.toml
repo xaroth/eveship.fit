@@ -13,6 +13,7 @@ publish = false
 assets = { path = "crates/assets" }
 fitting = { path = "crates/fitting" }
 hologram = { path = "crates/hologram" }
+online = { path = "crates/online" }
 
 anyhow = "1"
 esf-data = "16"

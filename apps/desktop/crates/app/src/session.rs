@@ -2,10 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use fitting::{Character, Fit, Game, History, Simulation, Slot};
-use gpui::{Context, EventEmitter, SharedString, Task};
+use fitting::{Character, Fit, Game, History, Simulation, Slot, Subject};
+use gpui::{Bounds, Context, EventEmitter, Pixels, Point, SharedString, Task};
 
-use crate::{data::Data, saved::Saved, textures};
+use crate::{damage_profiles::DamageProfiles, data::Data, saved::Saved, textures};
 
 const NOTICE_TIME: Duration = Duration::from_secs(3);
 const SAVED_TIME: Duration = Duration::from_secs(2);
@@ -19,6 +19,7 @@ pub struct Session {
     preview: Option<Simulation>,
     history: History,
     saved: Saved,
+    profiles: DamageProfiles,
     /// The type the pointer is on in a list.
     hovered: Option<i32>,
     notice: Option<SharedString>,
@@ -26,6 +27,8 @@ pub struct Session {
     /// While it says that the fit is saved.
     just_saved: Option<Task<()>>,
     revision: u64,
+    /// Where the window to mutate in is, so what closes on a click elsewhere leaves those in it.
+    pub popup: Bounds<Pixels>,
 }
 
 /// Asks to show what fits in a slot.
@@ -33,8 +36,42 @@ pub struct Browse(pub Slot);
 
 impl EventEmitter<Browse> for Session {}
 
+/// Asks to open the fighter bay.
+pub struct ManageFighters;
+
+impl EventEmitter<ManageFighters> for Session {}
+
+/// A fitted module, the drones mutated from a type, or an item in the cargo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mutating {
+    Slot(Slot),
+    Drones(i32),
+    Cargo { at: usize, base: i32 },
+}
+
+/// Asks for the window to mutate in, with its top at a point; with `left`, it goes left of it.
+#[derive(Clone, Copy, Debug)]
+pub struct Mutate {
+    pub target: Mutating,
+    pub at: Point<Pixels>,
+    pub left: bool,
+}
+
+impl EventEmitter<Mutate> for Session {}
+
+/// Asks to show what a type is, with the top of the card at a point; with `left`, it goes left of it.
+#[derive(Clone, Copy, Debug)]
+pub struct ShowInfo {
+    pub type_id: i32,
+    pub subject: Subject,
+    pub at: Point<Pixels>,
+    pub left: bool,
+}
+
+impl EventEmitter<ShowInfo> for Session {}
+
 impl Session {
-    pub fn new(saved: Saved) -> Self {
+    pub fn new(saved: Saved, profiles: DamageProfiles) -> Self {
         Self {
             data: None,
             character: Arc::default(),
@@ -42,11 +79,13 @@ impl Session {
             preview: None,
             history: History::default(),
             saved,
+            profiles,
             hovered: None,
             notice: None,
             clearing: None,
             just_saved: None,
             revision: 0,
+            popup: Bounds::default(),
         }
     }
 
@@ -96,7 +135,8 @@ impl Session {
     }
 
     fn simulate(&self, game: &Arc<Game>, fit: Fit) -> Simulation {
-        Simulation::new(game.clone(), fit, self.character.clone())
+        let profile = self.profiles.current().map(|one| one.profile);
+        Simulation::under(game.clone(), fit, self.character.clone(), profile)
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -173,10 +213,57 @@ impl Session {
         self.hold_notice(self.refusal(type_id), cx);
     }
 
+    /// As `hover_type`, for a type in the cargo.
+    pub fn hover_stored(&mut self, type_id: i32, over: bool, cx: &mut Context<Self>) {
+        if over {
+            self.hovered = Some(type_id);
+            self.try_stored(Slot::Cargo, type_id, None, cx);
+        } else if self.hovered == Some(type_id) {
+            self.hovered = None;
+            self.clear_preview(cx);
+        }
+    }
+
+    /// As `try_type`, with an item out of a bay.
+    pub fn try_stored(&mut self, bay: Slot, type_id: i32, target: Option<Slot>, cx: &mut Context<Self>) {
+        self.preview(|current| current.with_type_from(bay, type_id, target), cx);
+        self.hold_notice(self.refusal(type_id), cx);
+    }
+
     /// Fits a type, or tells for a while why it does not.
     pub fn fit_type(&mut self, type_id: i32, target: Option<Slot>, cx: &mut Context<Self>) {
+        self.fit_or_tell(type_id, |current| current.with_type(type_id, target), cx);
+    }
+
+    /// As `fit_type`, with an item out of a bay.
+    pub fn fit_stored(&mut self, bay: Slot, type_id: i32, target: Option<Slot>, cx: &mut Context<Self>) {
+        self.fit_or_tell(type_id, |current| current.with_type_from(bay, type_id, target), cx);
+    }
+
+    /// As `try_stored`, with a mutated item, by its place in the fit and its type.
+    pub fn try_item(&mut self, at: usize, type_id: i32, target: Option<Slot>, cx: &mut Context<Self>) {
+        self.preview(|current| current.with_bay_item(at, target), cx);
+        self.hold_notice(self.refusal(type_id), cx);
+    }
+
+    /// As `fit_stored`, with a mutated item.
+    pub fn fit_item(&mut self, at: usize, type_id: i32, target: Option<Slot>, cx: &mut Context<Self>) {
+        self.fit_or_tell(type_id, |current| current.with_bay_item(at, target), cx);
+    }
+
+    /// Says why a type does not fit, until told `None`.
+    pub fn hold_refusal(&mut self, type_id: Option<i32>, cx: &mut Context<Self>) {
+        self.hold_notice(type_id.and_then(|type_id| self.refusal(type_id)), cx);
+    }
+
+    /// Says for a while why a type does not fit.
+    pub fn tell_refusal(&mut self, type_id: i32, cx: &mut Context<Self>) {
+        self.fit_or_tell(type_id, |_| None, cx);
+    }
+
+    fn fit_or_tell(&mut self, type_id: i32, change: impl FnOnce(&Simulation) -> Option<Fit>, cx: &mut Context<Self>) {
         let refusal = self.refusal(type_id);
-        self.edit(|current| current.with_type(type_id, target), cx);
+        self.edit(change, cx);
         if refusal.is_some() {
             self.hold_notice(refusal, cx);
             self.clearing = Some(cx.spawn(async move |this, cx| {
@@ -202,8 +289,37 @@ impl Session {
         self.notice.clone()
     }
 
+    /// Changes the open fit to what a pasted mutated module or drone makes of it. Nothing for other text, and `false`
+    /// for one that does not fit.
+    pub fn paste_mutation(&mut self, text: &str, cx: &mut Context<Self>) -> Option<bool> {
+        let current = self.current.as_ref()?;
+        let roll = current.game().parse_mutation_text(text)?;
+        let fit = current.with_mutated(&roll, None).map(|(fit, _)| fit);
+        let fits = fit.is_some();
+        self.edit(|_| fit, cx);
+        Some(fits)
+    }
+
     pub fn browse(&mut self, slot: Slot, cx: &mut Context<Self>) {
         cx.emit(Browse(slot));
+    }
+
+    pub fn manage_fighters(&mut self, cx: &mut Context<Self>) {
+        cx.emit(ManageFighters);
+    }
+
+    pub fn profiles(&self) -> &DamageProfiles {
+        &self.profiles
+    }
+
+    /// Picks, saves or removes a damage profile; like the character, not an edit of the fit.
+    pub fn change_profiles(&mut self, change: impl FnOnce(&mut DamageProfiles), cx: &mut Context<Self>) {
+        change(&mut self.profiles);
+        if let Some(current) = &self.current {
+            self.current = Some(self.simulate(current.game(), current.fit().clone()));
+            self.preview = None;
+        }
+        self.changed(cx);
     }
 
     pub fn saved(&self) -> &Saved {

@@ -2,9 +2,16 @@
 
 mod augmentations;
 mod bay;
+mod bonuses;
 pub mod browser;
 mod corners;
 mod dragged;
+mod fighters;
+mod info;
+mod lines;
+mod mutate;
+mod price;
+mod profiles;
 mod save;
 mod services;
 mod slot;
@@ -12,14 +19,15 @@ mod statistics;
 mod wheel;
 
 use gpui::{
-    Anchor, AnyElement, Context, Div, Entity, IntoElement, Pixels, Point, Window, anchored, deferred, div, point,
-    prelude::*, px, relative, rgb,
+    Anchor, AnyElement, Context, Div, Entity, IntoElement, Pixels, Point, Subscription, Window, anchored, deferred,
+    div, point, prelude::*, px, relative, rgb,
 };
 
 use crate::{
     data::Loading,
     layout::Shared,
     root::SIZE,
+    session::{Mutate, ShowInfo},
     theme,
     ui::{bubble, texture, u},
 };
@@ -32,6 +40,8 @@ use wheel::Wheel;
 
 /// Where the wheel is in the window, in EVE's pixels.
 const WHEEL: (f32, f32) = (468.0, 29.0);
+/// Where the item browser is: left, top, width, and how far above the bottom.
+const BROWSER: (f32, f32, f32, f32) = (15.0, 64.0, 393.0, 16.0);
 
 pub struct Ingame {
     shared: Shared,
@@ -41,6 +51,9 @@ pub struct Ingame {
     corners: Entity<Corners>,
     services: Entity<Services>,
     statistics: Entity<Statistics>,
+    /// The window to mutate in.
+    mutate: Option<(Entity<mutate::Card>, Subscription)>,
+    info: Option<(Entity<info::Card>, Subscription)>,
     shows_browser: bool,
     shows_statistics: bool,
 }
@@ -49,6 +62,14 @@ impl Ingame {
     pub fn new(shared: Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&shared.session, |_, _, cx| cx.notify()).detach();
         cx.observe(&shared.loading, |_, _, cx| cx.notify()).detach();
+        let opens = |this: &mut Self, _: &_, asked: &Mutate, window: &mut Window, cx: &mut Context<Self>| {
+            this.open_mutate(*asked, window, cx);
+        };
+        cx.subscribe_in(&shared.session, window, opens).detach();
+        let opens = |this: &mut Self, _: &_, asked: &ShowInfo, window: &mut Window, cx: &mut Context<Self>| {
+            this.open_info(*asked, window, cx);
+        };
+        cx.subscribe_in(&shared.session, window, opens).detach();
         Self {
             browser: cx.new(|cx| Browser::new(shared.clone(), window, cx)),
             wheel: cx.new(|cx| Wheel::new(shared.clone(), cx)),
@@ -57,9 +78,54 @@ impl Ingame {
             services: cx.new(|cx| Services::new(shared.clone(), cx)),
             statistics: cx.new(|cx| Statistics::new(shared.clone(), cx)),
             shared,
+            mutate: None,
+            info: None,
             shows_browser: true,
             shows_statistics: true,
         }
+    }
+
+    fn open_mutate(&mut self, asked: Mutate, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_info(window, cx);
+        self.close_mutate(window, cx);
+        let card = cx.new(|cx| mutate::Card::new(self.shared.clone(), asked, window, cx));
+        let closed =
+            cx.subscribe_in(&card, window, |this, _, mutate::Closed, window, cx| this.close_mutate(window, cx));
+        self.mutate = Some((card, closed));
+        cx.notify();
+    }
+
+    fn close_mutate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((card, _)) = self.mutate.take() {
+            card.update(cx, |card, cx| card.close(window, cx));
+            cx.notify();
+        }
+    }
+
+    fn open_info(&mut self, asked: ShowInfo, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_mutate(window, cx);
+        self.close_info(window, cx);
+        let card = cx.new(|cx| info::Card::new(self.shared.clone(), asked, window, cx));
+        let closed = cx.subscribe_in(&card, window, |this, _, info::Closed, window, cx| this.close_info(window, cx));
+        self.info = Some((card, closed));
+        cx.notify();
+    }
+
+    fn close_info(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((card, _)) = self.info.take() {
+            card.update(cx, |card, cx| card.close(window, cx));
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn informing<'a>(&self, cx: &'a gpui::App) -> Option<&'a info::Card> {
+        self.info.as_ref().map(|(card, _)| card.read(cx))
+    }
+
+    #[cfg(test)]
+    pub fn mutating(&self) -> bool {
+        self.mutate.is_some()
     }
 
     #[cfg(test)]
@@ -223,7 +289,8 @@ impl Render for Ingame {
                     .rounded_l(u(5.0)),
             )
             .when(self.shows_browser, |window| {
-                let place = div().absolute().left(u(15.0)).top(u(64.0)).bottom(u(16.0)).w(u(393.0));
+                let (left, top, width, bottom) = BROWSER;
+                let place = div().absolute().left(u(left)).top(u(top)).bottom(u(bottom)).w(u(width));
                 window.child(place.child(self.browser.clone()))
             })
             .when(self.shows_statistics, |window| {
@@ -231,5 +298,7 @@ impl Render for Ingame {
                 window.child(place.child(self.statistics.clone()))
             })
             .children(self.updating(cx))
+            .children(self.mutate.as_ref().map(|(card, _)| card.clone()))
+            .children(self.info.as_ref().map(|(card, _)| card.clone()))
     }
 }

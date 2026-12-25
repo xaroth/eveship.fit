@@ -10,15 +10,15 @@ use crate::Game;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ImportError {
-    /// A killmail link holds no fit, only where ESI has it.
-    Killmail,
+    /// A killmail link holds no fit, only its ID and hash at ESI.
+    Killmail(String),
     Invalid(String),
 }
 
 impl fmt::Display for ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Killmail => f.write_str("Killmail links are not supported yet"),
+            Self::Killmail(_) => f.write_str("The fit of a killmail link is at ESI"),
             Self::Invalid(reason) => f.write_str(reason),
         }
     }
@@ -38,7 +38,7 @@ impl Game {
         let text = linked.as_deref().unwrap_or(text.trim());
 
         let (mut fit, complete) = match text.split_once(':') {
-            Some(("killmail", _)) => return Err(ImportError::Killmail),
+            Some(("killmail", payload)) => return Err(ImportError::Killmail(payload.to_owned())),
             Some(("dna", payload)) => (dna::load_dna(&self.sde, payload).map_err(invalid)?, false),
             Some((version @ ("v1" | "v2" | "v3" | "eft"), payload)) => {
                 let fit = link::load_link(&names, version, &unpack(payload)?).map_err(invalid)?;

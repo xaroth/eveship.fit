@@ -1,12 +1,13 @@
-use fitting::{Placement, Simulation, Slot};
+use fitting::{Placement, Simulation, Slot, Subject};
 use gpui::{
-    ClickEvent, Context, DragMoveEvent, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Rgba,
-    Window, canvas, div, point, prelude::*, px, rgb, rgba,
+    App, ClickEvent, Context, DragMoveEvent, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    Rgba, Window, canvas, div, point, prelude::*, px, rgb, rgba,
 };
 
 use super::{
     WHEEL,
     dragged::{Dragged, Onto, copies},
+    info::{self, Side},
     slot::type_tooltip,
     statistics::fill,
     wheel::{UNITS, polar},
@@ -160,9 +161,27 @@ impl Augmentations {
             (Some(Action::Unfit), Some(slot)) => {
                 self.shared.session.update(cx, |session, cx| session.edit(|current| current.without(slot), cx));
             }
+            (Some(Action::Info), _) => {
+                if let Some(what) = self.subject(&place, cx) {
+                    let side = Self::side(place.kind);
+                    info::show(&self.shared.session, what, event.position(), side, window, cx);
+                }
+            }
             (Some(_), _) => {}
             (None, _) => self.browse(place, cx),
         }
+    }
+
+    /// What Show Info is about, for a filled slot.
+    fn subject(&self, place: &Place, cx: &App) -> Option<(i32, Subject)> {
+        let current = self.shared.session.read(cx).simulation()?;
+        let at = current.fit().items.iter().position(|item| Some(item.slot) == place.slot)?;
+        Some((place.type_id?, Subject::Item(at)))
+    }
+
+    /// Which side of its slot the card goes.
+    fn side(kind: Kind) -> Side {
+        if kind == Kind::Implant { Side::Right } else { Side::Left }
     }
 
     fn browse(&self, place: Place, cx: &mut Context<Self>) {
@@ -174,8 +193,9 @@ impl Augmentations {
     fn menu(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, place)) = self.hit(event.position, window, cx) else { return };
         let mut entries = Vec::new();
-        if place.type_id.is_some() {
-            entries.extend([Entry::missing("Show Info").icon("icons/38_16_208"), Entry::Separator]);
+        if let Some(what) = self.subject(&place, cx) {
+            let entry = info::entry("Show Info", &self.shared.session, what, event.position, Self::side(place.kind));
+            entries.extend([entry, Entry::Separator]);
         }
         let this = cx.entity();
         entries
@@ -195,7 +215,7 @@ impl Augmentations {
 
     /// Where a type goes that is let go here.
     fn onto(&self, dragged: Dragged, position: Point<Pixels>, window: &Window, cx: &Context<Self>) -> Option<Onto> {
-        let Dragged::Type(type_id) = dragged else { return None };
+        let (Dragged::Type(type_id) | Dragged::Stored(_, type_id)) = dragged else { return None };
         let (_, place) = self.hit(position, window, cx)?;
         let placement = self.shared.session.read(cx).game()?.placement(type_id)?;
         let fits = match placement {
@@ -260,7 +280,7 @@ impl Augmentations {
         };
         let content = match (target.action, place.type_id) {
             (Some(Action::Unfit), _) => div().child("Unfit"),
-            (Some(Action::Info), _) => div().child("Show Info (not implemented yet)"),
+            (Some(Action::Info), _) => div().child("Show Info"),
             (None, Some(type_id)) => type_tooltip(session.game()?, type_id).child(format!("{name}{number}")),
             (None, None) => div().child(format!("Empty {name}{number}")),
         };

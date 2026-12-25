@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use esf_dogma_engine::{Calculation, Character, Fit, FitItem, ItemResult, Options, Slot, State, calculate};
+use esf_dogma_engine::{
+    Calculation, Character, DamageProfile, Fit, FitItem, ItemResult, Options, Slot, State, calculate,
+};
 
 use crate::{Game, game::category};
 
@@ -74,16 +76,31 @@ pub struct SlotContent {
     pub max_state: State,
 }
 
-/// Everything of one type in a bay.
+/// A row of a bay: everything of one type, the mutated drones of one base type, or another mutated item on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stack {
+    /// Of its first item.
     pub type_id: i32,
     pub quantity: u32,
     /// How many are in space.
     pub active: u32,
-    pub mutated: bool,
+    /// The type it was before it was mutated.
+    pub mutated_from: Option<i32>,
     /// How many more can be in space.
     pub room: u32,
+    /// The place of its first item in the fit.
+    pub at: usize,
+}
+
+/// The fighters launched from a tube.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Squadron {
+    pub type_id: i32,
+    pub quantity: u32,
+    /// How many make it full.
+    pub size: u32,
+    /// EVE's number for what it is for.
+    pub role: Option<i32>,
 }
 
 /// A fit with what it calculates to. An edit makes a new one.
@@ -92,24 +109,39 @@ pub struct Simulation {
     /// Without who flies it.
     fit: Fit,
     character: Arc<Character>,
+    /// Nothing for what the fit itself says.
+    damage_profile: Option<DamageProfile>,
     pub(crate) calculation: Calculation,
 }
 
 impl Simulation {
-    pub fn new(game: Arc<Game>, mut fit: Fit, character: Arc<Character>) -> Self {
+    pub fn new(game: Arc<Game>, fit: Fit, character: Arc<Character>) -> Self {
+        Self::under(game, fit, character, None)
+    }
+
+    /// With the damage the ship is assumed to take, which is not part of the fit.
+    pub fn under(
+        game: Arc<Game>,
+        mut fit: Fit,
+        character: Arc<Character>,
+        damage_profile: Option<DamageProfile>,
+    ) -> Self {
         let modes = game.modes(fit.ship.type_id);
         if fit.ship.mode.is_none_or(|mode| !modes.contains(&mode)) {
             fit.ship.mode = modes.first().copied();
         }
         fit.character = Character::default();
-        let flown = Fit { character: Character::clone(&character), ..fit.clone() };
+        let mut flown = Fit { character: Character::clone(&character), ..fit.clone() };
+        if let Some(damage_profile) = damage_profile {
+            flown.environment.damage_profile = damage_profile;
+        }
         let calculation = calculate(&game.sde, &flown, &Options { validate: true, ..Options::default() });
-        Self { game, fit, character, calculation }
+        Self { game, fit, character, damage_profile, calculation }
     }
 
     /// Another fit, flown by the same character.
     pub fn of(&self, fit: Fit) -> Self {
-        Self::new(self.game.clone(), fit, self.character.clone())
+        Self::under(self.game.clone(), fit, self.character.clone(), self.damage_profile)
     }
 
     pub fn game(&self) -> &Arc<Game> {
@@ -214,15 +246,36 @@ impl Simulation {
         Usage { used, total: self.ship(capacity).unwrap_or(0.0) }
     }
 
-    /// What is in a bay, by name; the fighter bay's with the squadrons in the tubes.
+    /// How many fighter tubes there are.
+    pub fn tubes(&self) -> u8 {
+        self.ship("fighterTubes").unwrap_or(0.0) as u8
+    }
+
+    pub fn squadron(&self, index: u8) -> Option<Squadron> {
+        let item = self.item(Slot::FighterTube(index))?;
+        Some(Squadron {
+            type_id: item.type_id,
+            quantity: item.quantity,
+            size: self.game.squadron_size(item.type_id),
+            role: self.game.value(item.type_id, "fighterSquadronRole").map(|role| role as i32),
+        })
+    }
+
+    /// What is in a bay, by name.
     pub fn stacks(&self, bay: Slot) -> Vec<Stack> {
         let mut stacks: Vec<Stack> = Vec::new();
-        for item in &self.fit.items {
-            if item.slot != bay && !(bay == Slot::FighterBay && matches!(item.slot, Slot::FighterTube(_))) {
+        for (at, item) in self.fit.items.iter().enumerate() {
+            if item.slot != bay {
                 continue;
             }
             let active = if item.state == State::Active { item.quantity } else { 0 };
-            match stacks.iter_mut().find(|stack| stack.type_id == item.type_id) {
+            let mutated_from = item.mutation.as_ref().map(|mutation| mutation.base);
+            // Mutated drones of one base type share a row; another mutated item has a roll of its own.
+            let shares = |stack: &&mut Stack| match mutated_from {
+                None => stack.mutated_from.is_none() && stack.type_id == item.type_id,
+                Some(_) => bay == Slot::DroneBay && stack.mutated_from == mutated_from,
+            };
+            match stacks.iter_mut().find(shares) {
                 Some(stack) => {
                     stack.quantity += item.quantity;
                     stack.active += active;
@@ -231,12 +284,16 @@ impl Simulation {
                     type_id: item.type_id,
                     quantity: item.quantity,
                     active,
-                    mutated: item.mutation.is_some(),
-                    room: self.drone_room(item.type_id),
+                    mutated_from,
+                    room: self.drone_room(mutated_from.unwrap_or(item.type_id)),
+                    at,
                 }),
             }
         }
-        stacks.sort_by_key(|stack| self.game.type_name(stack.type_id).map(str::to_owned));
+        stacks.sort_by_key(|stack| {
+            let name = self.game.type_name(stack.mutated_from.unwrap_or(stack.type_id)).map(str::to_owned);
+            (name, stack.mutated_from.is_some())
+        });
         stacks
     }
 

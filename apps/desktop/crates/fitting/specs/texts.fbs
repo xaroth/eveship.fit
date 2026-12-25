@@ -1,0 +1,38 @@
+// Of texts.dat in @eveshipfit/sde.
+namespace texts;
+
+table DogmaAttributeText {
+    dogma_attribute_id: int32;
+    tooltip_title: string;
+    tooltip_description: string;
+}
+
+table TypeBonus {
+    bonus: float32 = null;
+    unit_id: int32;
+    text: string (required);
+}
+
+table TypeBonusSkill {
+    skill_type_id: int32;
+    bonuses: [TypeBonus] (required);
+}
+
+table TypeBonuses {
+    type_id: int32 (key);
+    skills: [TypeBonusSkill];
+    role_bonuses: [TypeBonus];
+    misc_bonuses: [TypeBonus];
+}
+
+table Texts {
+    build_number: int32;
+    /// Sorted on dogma_attribute_id.
+    dogma_attributes: [DogmaAttributeText] (required);
+    release_date: string;
+    /// Sorted on type_id.
+    type_bonuses: [TypeBonuses];
+}
+
+root_type Texts;
+file_identifier "ESFT";

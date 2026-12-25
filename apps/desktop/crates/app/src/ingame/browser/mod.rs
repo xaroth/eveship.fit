@@ -2,30 +2,36 @@
 
 mod actions;
 mod filters;
+mod keys;
 mod tree;
 
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use fitting::{Fit, Game, Icon, Key, Node, Rack, Slot, Tab};
+use fitting::{Fit, Game, Icon, Key, Node, Rack, Slot, Subject, Tab};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FontWeight, IntoElement, MouseButton, MouseDownEvent, ScrollHandle,
-    SharedString, Subscription, Window, canvas, div, point, prelude::*, px, relative, rgb,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, MouseButton,
+    MouseDownEvent, ScrollHandle, SharedString, Stateful, Subscription, Window, canvas, div, point, prelude::*, px,
+    relative, rgb,
 };
-use gpui_base::{
-    Scrollbar,
-    input::{Input, InputEvent, InputState},
-};
+use gpui_base::input::{Input, InputEvent, InputState};
 
-use super::{dragged::Dragged, save, statistics::fill};
+use super::{
+    bonuses,
+    dragged::Dragged,
+    info::{self, Side},
+    save,
+    statistics::fill,
+};
 use crate::{
     layout::Shared,
     session::{Browse, Session},
     textures::{Paint, Source},
     theme,
-    ui::{Entry, dialog::editor_style, icon, texture, tip, type_icon, u},
+    ui::{Entry, dialog::editor_style, icon, scrollbar, texture, tip, tip_with, type_icon, u},
 };
 use filters::{Filter, Filters};
+use keys::Cursor;
 use tree::{Kind, Leaves, Opened, Row};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +73,8 @@ pub struct Browser {
     pages: [Page; 4],
     /// To scroll to once it is drawn.
     reveal: Option<Opened>,
+    tree_focus: FocusHandle,
+    cursor: Option<Cursor>,
     _requests: Subscription,
 }
 
@@ -96,7 +104,8 @@ impl Browser {
                 _changes: changes,
             }
         });
-        Self { shared, listing: Listing::Hulls, pages, reveal: None, _requests: requests }
+        let tree_focus = cx.focus_handle();
+        Self { shared, listing: Listing::Hulls, pages, reveal: None, tree_focus, cursor: None, _requests: requests }
     }
 
     fn page(&self) -> &Page {
@@ -119,7 +128,11 @@ impl Browser {
             Slot::Implant(_) => Filter::Implants,
             Slot::Booster(_) => Filter::Boosters,
             _ => {
-                let Some(filter) = Rack::of(slot).and_then(|(rack, _)| filters::of_rack(rack)) else { return };
+                let filter = match slot {
+                    Slot::FighterBay => Some(Filter::Drones),
+                    _ => Rack::of(slot).and_then(|(rack, _)| filters::of_rack(rack)),
+                };
+                let Some(filter) = filter else { return };
                 self.show(Listing::Modules, cx);
                 self.page_mut().filters.show_only(&[filter, Filter::Hull]);
                 return;
@@ -308,7 +321,13 @@ impl Browser {
                     .border_1()
                     .border_color(rgb(theme::INPUT_BORDER))
                     .child(magnifier)
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.page().search))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .capture_action(cx.listener(Self::enter_tree))
+                            .child(Input::new(&self.page().search)),
+                    ),
             )
             .when(self.listing == Listing::Implants, |row| row.child(div().ml(u(4.0)).flex().children(views)))
     }
@@ -344,7 +363,13 @@ impl Browser {
             _ => crate::root::SIZE.1,
         };
         let (range, above, below) = tree::visible(&rows, -f32::from(scroll.offset().y) / unit, height);
-        let drawn: Vec<_> = rows[range].iter().map(|row| self.row(row, &text, cx)).collect();
+        let marked = self.cursor.filter(|cursor| cursor.marked && self.tree_focus.is_focused(window));
+        let drawn: Vec<_> = range
+            .map(|index| {
+                let marked = marked.is_some_and(|cursor| cursor.index == index);
+                self.row(&rows[index], index, marked, &text, cx)
+            })
+            .collect();
         let list = div()
             .id(("tree", self.listing as usize))
             .size_full()
@@ -353,20 +378,23 @@ impl Browser {
             .child(div().h(u(above)))
             .children(drawn)
             .child(div().h(u(below)));
-        let bar = Scrollbar::vertical(&scroll).styles(|styles| {
-            let (thumb, clear) = (gpui::Hsla::from(rgb(theme::BORDER)), gpui::transparent_black());
-            styles
-                .thumb(|style| style.bg(thumb).width(px(6.0 * unit)))
-                .thumb_hover(|style| style.bg(thumb).width(px(6.0 * unit)))
-                .thumb_active(|style| style.bg(thumb).width(px(6.0 * unit)))
-                .track(|style| style.bg(clear).border_color(clear).width(px(8.0 * unit)))
-                .track_hover(|style| style.bg(clear).border_color(clear).width(px(8.0 * unit)))
-                .track_active(|style| style.bg(clear).border_color(clear).width(px(8.0 * unit)))
-        });
-        div().relative().size_full().child(list).child(bar).into_any_element()
+        let bar = scrollbar(&scroll, unit);
+        div()
+            .relative()
+            .size_full()
+            .track_focus(&self.tree_focus)
+            .on_key_down(cx.listener(Self::key))
+            // Before that of a row, so a click next to the rows leaves none of them focused.
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.cursor = None;
+                cx.notify();
+            }))
+            .child(list)
+            .child(bar)
+            .into_any_element()
     }
 
-    fn row(&self, row: &Row, text: &str, cx: &Context<Self>) -> AnyElement {
+    fn row(&self, row: &Row, index: usize, marked: bool, text: &str, cx: &Context<Self>) -> AnyElement {
         let content = match row.kind {
             Kind::Branch(branch) => self.branch_row(branch, row, cx),
             Kind::Hull(hull, fits) => self.hull_row(hull, fits, row, cx),
@@ -374,13 +402,22 @@ impl Browser {
                 let session = self.shared.session.read(cx);
                 match fits_of(session, hull, text).get(index) {
                     Some(&fit) => self.fit_row(fit, (hull, index), cx),
-                    None => div().into_any_element(),
+                    None => div().id("gone"),
                 }
             }
-            Kind::NoItem => leaf().child("No Item").into_any_element(),
+            Kind::NoItem => leaf().id(("no-item", index)).child("No Item"),
             Kind::Type(type_id) => self.type_row(type_id, cx),
         };
-        div().flex_none().h(u(row.height)).pl(u(16.0 * row.depth as f32)).child(content).into_any_element()
+        div()
+            .flex_none()
+            .h(u(row.height))
+            .pl(u(16.0 * row.depth as f32))
+            .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                this.cursor = Some(Cursor { index, marked: false });
+                cx.notify();
+            }))
+            .child(content.when(marked, |row| row.bg(rgb(theme::TREE_HOVER))))
+            .into_any_element()
     }
 
     fn toggle(&self, opened: Opened, cx: &Context<Self>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
@@ -393,7 +430,7 @@ impl Browser {
         })
     }
 
-    fn branch_row(&self, branch: &fitting::Branch, row: &Row, cx: &Context<Self>) -> AnyElement {
+    fn branch_row(&self, branch: &fitting::Branch, row: &Row, cx: &Context<Self>) -> Stateful<Div> {
         let source = branch.icon.map(|icon| match icon {
             Icon::MarketGroup(id) => Source::MarketGroup(id),
             Icon::MetaGroup(id) => Source::MetaGroup(id),
@@ -413,10 +450,9 @@ impl Browser {
             .child(chevron(row.open))
             .children(source.map(|source| icon(source, 16.0, Paint::Plain)))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(branch.label.clone())))
-            .into_any_element()
     }
 
-    fn hull_row(&self, hull: i32, fits: usize, row: &Row, cx: &Context<Self>) -> AnyElement {
+    fn hull_row(&self, hull: i32, fits: usize, row: &Row, cx: &Context<Self>) -> Stateful<Div> {
         let session = self.shared.session.read(cx);
         let name = session.game().and_then(|game| game.type_name(hull)).unwrap_or("Unknown").to_owned();
         let saved = session.saved().fits().iter().filter(|fit| fit.ship.type_id == hull).count();
@@ -426,10 +462,11 @@ impl Browser {
         };
         let menu = {
             let (overlays, simulate) = (self.shared.overlays.clone(), simulate.clone());
+            let session = self.shared.session.clone();
             move |event: &MouseDownEvent, _: &mut Window, cx: &mut App| {
                 let simulate = simulate.clone();
                 let entries = vec![
-                    Entry::missing("Show Info").icon("icons/38_16_208"),
+                    info::entry("Show Info", &session, (hull, Subject::Type), event.position, Side::Right),
                     Entry::Separator,
                     Entry::new("Simulate Ship", move |_, cx| simulate(cx)),
                 ];
@@ -473,7 +510,11 @@ impl Browser {
             .on_mouse_down(MouseButton::Right, menu)
             .on_drag(Dragged::Hull(hull), Dragged::image)
             .child(chevron(row.open))
-            .child(type_icon(hull, 32.0))
+            .child(tip_with(
+                ("hull-tip", hull as usize),
+                bonuses::content(&self.shared.session, hull),
+                type_icon(hull, 32.0),
+            ))
             .child(
                 div()
                     .flex_1()
@@ -482,10 +523,9 @@ impl Browser {
                     .children(counts),
             )
             .child(tip(("simulate-tip", hull as usize), "Simulate Ship", button))
-            .into_any_element()
     }
 
-    fn fit_row(&self, fit: &Fit, (hull, index): (i32, usize), cx: &Context<Self>) -> AnyElement {
+    fn fit_row(&self, fit: &Fit, (hull, index): (i32, usize), cx: &Context<Self>) -> Stateful<Div> {
         let game = self.shared.session.read(cx).game();
         let ship = || game.and_then(|game| game.type_name(hull)).unwrap_or("Unknown").to_owned();
         let name = fit.name.clone().filter(|name| !name.is_empty()).unwrap_or_else(ship);
@@ -525,10 +565,9 @@ impl Browser {
             .child(tip(("fit-tip", key), "This computer", tile))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name)))
             .child(tip(("flyable", key), "Can fly", flyable))
-            .into_any_element()
     }
 
-    fn type_row(&self, type_id: i32, cx: &Context<Self>) -> AnyElement {
+    fn type_row(&self, type_id: i32, cx: &Context<Self>) -> Stateful<Div> {
         let session = self.shared.session.read(cx);
         let name = session.game().and_then(|game| game.type_name(type_id)).unwrap_or("Unknown").to_owned();
         let has_fit = session.simulation().is_some();
@@ -537,7 +576,9 @@ impl Browser {
         let menu = {
             let shared = self.shared.clone();
             move |event: &MouseDownEvent, _: &mut Window, cx: &mut App| {
-                let mut entries = vec![Entry::missing("Show Info").icon("icons/38_16_208")];
+                let at = event.position;
+                let mut entries =
+                    vec![info::entry("Show Info", &shared.session, (type_id, Subject::Type), at, Side::Right)];
                 if has_fit {
                     let session = shared.session.clone();
                     let fit = move |_: &mut Window, cx: &mut App| {
@@ -549,7 +590,16 @@ impl Browser {
             }
         };
         let with_icon = self.listing == Listing::Charges && self.picked_module(session).is_some();
-        let info = div().opacity(0.6).child(texture("icons/38_16_208", 16.0));
+        let session = self.shared.session.clone();
+        let info = div()
+            .id("info")
+            .opacity(0.6)
+            .hover(|style| style.opacity(1.0))
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                info::show(&session, (type_id, Subject::Type), event.position(), Side::Right, window, cx);
+            })
+            .child(texture(info::ICON, 16.0));
         leaf()
             .id(("type", key))
             .on_hover(move |over, _, cx| hover.update(cx, |session, cx| session.hover_type(type_id, *over, cx)))
@@ -562,8 +612,7 @@ impl Browser {
             .when(has_fit, |row| row.on_drag(Dragged::Type(type_id), Dragged::image))
             .children(with_icon.then(|| type_icon(type_id, 20.0)))
             .child(div().flex_1().min_w_0().truncate().child(name))
-            .child(tip(("info", key), "Show Info (not implemented yet)", info))
-            .into_any_element()
+            .child(tip(("info", key), "Show Info", info))
     }
 }
 

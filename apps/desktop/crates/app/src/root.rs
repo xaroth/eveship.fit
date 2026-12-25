@@ -1,13 +1,17 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui::{
     AnyView, App, ClipboardItem, Context, FocusHandle, KeyBinding, Window, actions, div, prelude::*, px, relative, rgb,
 };
 
 use crate::{
+    clients::Clients,
+    damage_profiles::DamageProfiles,
     data::{self, Loading},
-    import::Import,
+    import::{self, Import},
     layout::{Layout, Shared},
+    prices::Prices,
     saved::Saved,
     session::Session,
     textures, theme,
@@ -59,14 +63,21 @@ pub struct Root {
 }
 
 impl Root {
-    pub fn new(dirs: Dirs, layout: Layout, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        dirs: Dirs,
+        clients: Arc<dyn Clients>,
+        layout: Layout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let session = cx.new(|_| Session::new(Saved::open(&dirs.data)));
+        let session = cx.new(|_| Session::new(Saved::open(&dirs.data), DamageProfiles::open(&dirs.data)));
         let loading = cx.new(|_| Loading::default());
         data::follow(dirs.cache, &session, &loading, cx);
         let overlays = cx.new(|_| Overlays::new(focus.clone()));
-        let shared = Shared { session, loading, overlays };
+        let prices = cx.new(|cx| Prices::new(session.clone(), clients.clone(), cx));
+        let shared = Shared { session, loading, overlays, prices, clients };
         let layout = layout.build(shared.clone(), window, cx);
         Self { shared, layout, focus, icon_scale: 0.0 }
     }
@@ -76,10 +87,23 @@ impl Root {
         if text.trim().is_empty() || self.shared.overlays.read(cx).has_dialog() {
             return;
         }
-        let opened = self.shared.session.update(cx, |session, cx| session.import(&text, cx));
-        if let Err(error) = opened {
-            Import::open(&self.shared, Some((text, error)), window, cx);
+        match self.shared.session.update(cx, |session, cx| session.paste_mutation(&text, cx)) {
+            Some(true) => return,
+            Some(false) => {
+                let error = anyhow::anyhow!("This module does not fit on the ship");
+                return Import::open(&self.shared, Some((text, error)), window, cx);
+            }
+            None => {}
         }
+        let opened = import::open_fit(&self.shared, &text, cx);
+        let shared = self.shared.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(error) = opened.await {
+                // Only fails when the window is closed.
+                let _ = cx.update(|window, cx| Import::open(&shared, Some((text, error)), window, cx));
+            }
+        })
+        .detach();
     }
 
     fn scale(&mut self, window: &mut Window, cx: &mut Context<Self>) {

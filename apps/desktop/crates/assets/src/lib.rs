@@ -93,6 +93,11 @@ impl Assets {
         read(&self.sde.dir.join("sde.dat"))
     }
 
+    /// Text only a user interface shows.
+    pub fn texts(&self) -> Result<Vec<u8>> {
+        read(&self.sde.dir.join("texts.dat"))
+    }
+
     /// The type names in every language EVE supports.
     pub fn names(&self) -> Result<Vec<u8>> {
         read(&self.sde.dir.join("names.dat"))

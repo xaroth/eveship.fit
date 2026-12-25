@@ -21,6 +21,7 @@ pub enum Source {
     MarketGroup(i32),
     MetaGroup(i32),
     Faction(i32),
+    Attribute(i32),
 }
 
 /// What to do with the colours of an image, as GPUI cannot.
@@ -95,6 +96,7 @@ impl Textures {
             Source::MarketGroup(id) => images.market_group_icon(id).or_else(|| images.ui_texture(FOLDER)),
             Source::MetaGroup(id) => images.meta_group_icon(id),
             Source::Faction(id) => images.faction_icon(id),
+            Source::Attribute(id) => images.attribute_icon(id),
         };
         let mut icon = shrunk(&self.decode(path), pixels);
         if let Source::MarkedType(id) = source

@@ -1,6 +1,8 @@
-use anyhow::Error;
+use anyhow::{Error, Result};
+use fitting::ImportError;
 use gpui::{
-    ClipboardItem, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div, prelude::*, rgb,
+    App, AppContext as _, ClipboardItem, Context, Entity, IntoElement, Render, SharedString, Subscription, Task,
+    Window, div, prelude::*, rgb,
 };
 use gpui_base::input::{InputEvent, Textarea, TextareaState};
 
@@ -10,17 +12,37 @@ use crate::{
     ui::{action, dialog, overlays::close, u},
 };
 
+/// Opens the fit in `text`, which for a killmail link first has to come from ESI.
+pub fn open_fit(shared: &Shared, text: &str, cx: &mut App) -> Task<Result<()>> {
+    let session = shared.session.clone();
+    let opened = session.update(cx, |session, cx| session.import(text, cx));
+    let link = opened.as_ref().err().and_then(|error| match error.downcast_ref() {
+        Some(ImportError::Killmail(link)) => Some(link.clone()),
+        _ => None,
+    });
+    let Some(link) = link else { return Task::ready(opened) };
+    let clients = shared.clients.clone();
+    let asked = cx.background_spawn(async move { clients.killmail(&link) });
+    // As the website, this replaces whatever is open by then.
+    cx.spawn(async move |cx| {
+        let killmail = asked.await?;
+        session.update(cx, |session, cx| session.import(&killmail, cx))
+    })
+}
+
 /// The dialog that reads a fit from text.
 pub struct Import {
     shared: Shared,
     text: Entity<TextareaState>,
     error: Option<SharedString>,
+    /// Dropped with the dialog, so that cancelling it opens nothing.
+    opening: Option<Task<()>>,
     _changes: Subscription,
 }
 
 impl Import {
     /// With what was pasted and what is wrong with it, or else with what is on the clipboard.
-    pub fn open(shared: &Shared, failed: Option<(String, Error)>, window: &mut Window, cx: &mut gpui::App) {
+    pub fn open(shared: &Shared, failed: Option<(String, Error)>, window: &mut Window, cx: &mut App) {
         let (text, error) = match failed {
             Some((text, error)) => (text, Some(message(&error))),
             None => (cx.read_from_clipboard().as_ref().and_then(ClipboardItem::text).unwrap_or_default(), None),
@@ -48,21 +70,29 @@ impl Import {
         let changes = cx.subscribe(&text, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.error = None;
+                this.opening = None;
                 cx.notify();
             }
         });
-        Self { shared, text, error, _changes: changes }
+        Self { shared, text, error, opening: None, _changes: changes }
     }
 
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text.read(cx).value();
-        match self.shared.session.update(cx, |session, cx| session.import(&text, cx)) {
-            Ok(()) => close(&self.shared.overlays, window, cx),
-            Err(error) => {
-                self.error = Some(message(&error));
+        let opened = open_fit(&self.shared, &text, cx);
+        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+            let opened = opened.await;
+            // Only fails when the dialog is closed.
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.opening = None;
+                match opened {
+                    Ok(()) => close(&this.shared.overlays, window, cx),
+                    Err(error) => this.error = Some(message(&error)),
+                }
                 cx.notify();
-            }
-        }
+            });
+        }));
+        cx.notify();
     }
 }
 
@@ -73,7 +103,7 @@ fn message(error: &Error) -> SharedString {
 impl Render for Import {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let overlays = self.shared.overlays.clone();
-        let filled = !self.text.read(cx).value().trim().is_empty();
+        let filled = !self.text.read(cx).value().trim().is_empty() && self.opening.is_none();
         let cancel = action("cancel", "Cancel", true).on_click(move |_, window, cx| close(&overlays, window, cx));
         let import = action("import", "Import", filled)
             .when(filled, |button| button.on_click(cx.listener(|this, _, window, cx| this.import(window, cx))));

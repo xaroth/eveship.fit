@@ -308,7 +308,7 @@ impl Game {
     }
 
     /// Its meta group and meta level, which EVE sorts by.
-    fn meta(&self, type_id: i32) -> (i32, i32) {
+    pub(crate) fn meta(&self, type_id: i32) -> (i32, i32) {
         let group = self.sde.get_type(type_id).map_or(0, |found| found.meta_group_id());
         // Those of structures count as their counterparts for ships.
         let group = match group {
@@ -327,7 +327,7 @@ fn is_last(branch: &Branch) -> bool {
 }
 
 /// Sorts text as a browser does in English: without case, and with punctuation in front.
-fn sort_key(text: &str) -> Vec<u32> {
+pub(crate) fn sort_key(text: &str) -> Vec<u32> {
     const PUNCTUATION: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
     let rank = |letter: char| PUNCTUATION.find(letter).map_or(letter as u32 + 64, |at| at as u32);
     text.chars().flat_map(char::to_lowercase).map(rank).collect()

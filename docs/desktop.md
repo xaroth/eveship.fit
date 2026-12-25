@@ -8,7 +8,7 @@ JavaScript.
 
 Platforms: Windows, Linux and macOS.
 
-Status: milestones 1 and 2 are built, and most of 3. Tested on Linux under X11 with software rendering. The tests do not
+Status: milestones 1 to 3 are built, and the parts of 4 and 5 that need no login. Tested on Linux under X11 with software rendering. The tests do not
 cover a real GPU, Wayland, Windows and macOS.
 
 ## Running
@@ -97,16 +97,19 @@ apps/desktop/crates/
   assets/     downloads and caches the npm packages, and finds files in them
   fitting/    reads and calculates fits, formats numbers; no UI, no I/O
   hologram/   draws a hull in 3D into memory; no GPUI
+  online/     ESI killmails and market prices, zKillboard prices; no GPUI
   app/        GPUI
     data      opens the cached data, and follows updates
     session   the open fit, its history and preview, and the saved fits
     layout    the layouts, and what they share
+    clients   the services asked over the internet; tests replace them
+    prices    what the open fit costs
     ui/       buttons, icons, tooltips, menus and dialogs
     ingame/   the layout of the website: item browser, wheel and statistics
 ```
 
-`assets`, `fitting` and `hologram` do not know of each other; `app` connects them. ESI and login get a place when their
-milestone needs them.
+`assets`, `fitting`, `hologram` and `online` do not know of each other; `app` connects them. Login gets a place when its
+milestone needs it.
 
 Another layout is a folder next to `ingame/` and a case of `Layout`. It gets `Shared`: the session, how far the data is,
 and the menus and dialogs. Nothing outside `ingame/` knows of its views, so the window can change its layout while a fit is
@@ -117,7 +120,7 @@ Choices:
 - **Game data**: downloaded from npm on first start, checked against npm's integrity hash and cached. About 85 MB
   unpacked, of which 49 MB are hulls. Checked for updates on start and every four hours, within the major versions the
   app can read. The app opens what it has, and swaps to the new version when it is there. Works offline afterwards.
-- **Storage**: saved fits in `fits.json`, in the platform's data folder. Later settings next to it, and refresh tokens in
+- **Storage**: saved fits in `fits.json` and damage profiles in `damage-profiles.json`, in the platform's data folder. Later settings next to it, and refresh tokens in
   the OS keychain.
 - **Login**: PKCE in the system browser, with a loopback callback.
 - **Versions**: `gpui` is pinned exactly. GPUI is pre-1.0 and breaks its API between releases.
@@ -137,10 +140,11 @@ Each one ends in an app that runs.
 1. **Viewer** (built): paste a fit in any supported format, see the wheel, gauges and statistics, flown at all skills V.
 2. **Editing** (built): item browser with search and filters, drag and drop, context menus, tooltips, hover previews,
    history.
-3. **Whole fits** (built, except fighter tubes and statistics, and damage profiles): saved fits, copy and share, drones, cargo, implants,
-   boosters, structures.
-4. **Online**: EVE login, skills, in-game fits, prices, killmail links.
-5. **Parity and release**: mutations, item info, ship bonuses, installers, signing, updates.
+3. **Whole fits** (built): saved fits, copy and share, drones, fighters, cargo, implants, boosters, structures, damage
+   profiles.
+4. **Online**: EVE login, skills, in-game fits; prices and killmail links (built).
+5. **Parity and release**: mutations (built, except loading by item link), item info and ship bonuses (built),
+   installers, signing, updates.
 
 Go or no-go after milestone 1. It continues if, on real hardware:
 
@@ -154,9 +158,11 @@ Aside from what milestones 3 to 5 still add:
 
 - The website saves to the browser or to a character; the app only to this computer, so its button says "Save".
 - What needs a login is there, but off: the character, corporation and alliance fits, and the filter on skills.
-- "Show Info" is there, but off.
-- Tooltips of modules name the module, its charge and state, without range, damage and price.
-- The arrow keys do not walk the lists of the item browser.
+- A mutated item is not loaded by its item link, and its editor opens next to the pointer or the list, not the slot.
+- Show Info opens next to the pointer, and its variations cannot be picked with the keyboard.
+- A squadron dragged from a tube to the fighter bay with the copy key held is moved, not copied.
+- Mutated items cannot be copied by dragging, and mutated drones cannot be dragged.
+- The keyboard does not reach bays, menus and dialogs, other than Escape.
 - The app has no page around the fitting window, so no character menu and no footer.
 
 ## Risks

@@ -39,6 +39,15 @@ pub fn number(value: f64, decimals: usize, rounding: Rounding) -> String {
     grouped + fraction
 }
 
+/// Like `number`, without the zeros at the end.
+pub fn short(value: f64, decimals: usize) -> String {
+    let text = number(value, decimals, Rounding::Nearest);
+    if !text.contains('.') {
+        return text;
+    }
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 /// Like "0.11B hp": in billions above 100 million, in millions above 100 thousand.
 pub fn hitpoints(value: f64) -> String {
     if value > 100_000_000.0 {

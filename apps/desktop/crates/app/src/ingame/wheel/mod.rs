@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use fitting::Simulation;
+use fitting::{Simulation, Slot, Subject};
 use gpui::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Context, Corners, DragMoveEvent, Entity, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, Pixels, Point, RenderImage, ScrollEvent, SharedString, Task, Window, anchored,
@@ -17,6 +17,7 @@ use rayon::prelude::*;
 
 use super::{
     dragged::{Dragged, Onto, copies},
+    info::{self, Side},
     slot,
 };
 use crate::{
@@ -176,14 +177,25 @@ impl Wheel {
         self.shared.session.update(cx, |session, cx| session.edit(change, cx));
     }
 
-    fn click(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
+    fn info(&self, slot: Slot, action: Action, pointer: Point<Pixels>, window: &Window, cx: &mut App) {
+        let Some(current) = self.shared.session.read(cx).simulation() else { return };
+        let Some(content) = current.content(slot) else { return };
+        let type_id = if action == Action::ChargeInfo { content.charge } else { Some(content.type_id) };
+        let at = current.fit().items.iter().position(|item| item.slot == slot);
+        if let Some((type_id, at)) = type_id.zip(at) {
+            info::show(&self.shared.session, (type_id, Subject::Item(at)), pointer, Side::Inward, window, cx);
+        }
+    }
+
+    fn click(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         match self.target(event.position(), cx) {
             Some(Target::Slot(slot)) => slot::press(&self.shared.session, slot, event.modifiers().shift, cx),
             Some(Target::Action(slot, action)) => match action {
                 Action::RemoveCharge => self.edit(|current| current.without_charge(slot), cx),
                 Action::Unfit => self.edit(|current| current.without(slot), cx),
                 Action::Power => self.edit(|current| slot::toggled_power(current, slot), cx),
-                Action::ChargeInfo | Action::Module | Action::Info => {}
+                Action::ChargeInfo | Action::Info => self.info(slot, action, event.position(), window, cx),
+                Action::Module => {}
             },
             Some(Target::Mode(mode)) => self.edit(|current| Some(current.with_mode(mode)), cx),
             None => {}
@@ -200,9 +212,17 @@ impl Wheel {
             })
         };
         let entries = match self.target(event.position, cx) {
-            Some(Target::Slot(slot) | Target::Action(slot, _)) => slot::menu(&self.shared.session, current, slot),
+            Some(Target::Slot(slot) | Target::Action(slot, _)) => {
+                slot::menu(&self.shared.session, current, slot, event.position)
+            }
             None if self.over_hull(event.position) => vec![
-                slot::info("Show Info"),
+                info::entry(
+                    "Show Info",
+                    &self.shared.session,
+                    (current.fit().ship.type_id, Subject::Hull),
+                    event.position,
+                    Side::Right,
+                ),
                 Entry::Separator,
                 strip("Strip Fitting", false),
                 strip("Strip to Cargo", true),
@@ -230,7 +250,8 @@ impl Wheel {
         let dragged = *event.drag(cx);
         let onto = self.onto(dragged, event.event.position, cx);
         let copy = copies(event.event.modifiers);
-        if (onto, copy) != self.over {
+        // Another view can have cleared the preview.
+        if (onto, copy) != self.over || !self.shared.session.read(cx).is_preview() {
             self.over = (onto, copy);
             self.shared.session.update(cx, |session, cx| dragged.preview(onto, copy, session, cx));
         }
@@ -308,7 +329,7 @@ impl Render for Wheel {
             .when_some(self.carried(cx), |wheel, dragged| wheel.on_drag(dragged, Dragged::image))
             .on_drag_move(cx.listener(|this, event, _, cx| this.drag_over(event, cx)))
             .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| this.drop(*dragged, window, cx)))
-            .on_click(cx.listener(|this, event, _, cx| this.click(event, cx)))
+            .on_click(cx.listener(|this, event, window, cx| this.click(event, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, event, _, cx| this.menu(event, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event, _, cx| this.mouse_down(event, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
@@ -366,7 +387,7 @@ impl Wheel {
                 div().child(match action {
                     Action::RemoveCharge => "Remove Charge".into(),
                     Action::Unfit => "Unfit Module".into(),
-                    Action::ChargeInfo | Action::Info => "Show Info (not implemented yet)".into(),
+                    Action::ChargeInfo | Action::Info => "Show Info".into(),
                     Action::Power => slot::power_label(content.state).into(),
                     Action::Module => name(content.type_id),
                 })

@@ -49,6 +49,10 @@ impl Images {
         self.keyed(self.root().meta_groups()?, group)
     }
 
+    pub fn attribute_icon(&self, attribute: i32) -> Option<PathBuf> {
+        self.keyed(self.root().attributes()?, attribute)
+    }
+
     pub fn faction_icon(&self, faction: i32) -> Option<PathBuf> {
         self.keyed(self.root().factions()?, faction)
     }

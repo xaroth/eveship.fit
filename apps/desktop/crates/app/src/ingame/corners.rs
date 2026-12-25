@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use fitting::{
-    Simulation, Slot,
+    Simulation, Slot, Subject,
     format::{Rounding, number},
 };
 use gpui::{
@@ -12,7 +12,12 @@ use gpui::{
 };
 use gpui_base::input::{Input, InputEvent, InputState};
 
-use super::{bay::Bay, save};
+use super::{
+    bay::Bay,
+    bonuses,
+    info::{self, Side},
+    save,
+};
 use crate::{
     layout::Shared,
     root::Close,
@@ -90,7 +95,7 @@ impl Corners {
         }
     }
 
-    fn name(&self, title: &str, cx: &Context<Self>) -> AnyElement {
+    fn name(&self, title: &str, ship: i32, cx: &Context<Self>) -> AnyElement {
         let name = match &self.renaming {
             Some((input, _)) => div()
                 .w(u(NAME_WIDTH))
@@ -114,7 +119,15 @@ impl Corners {
                 tip("name-tip", "Rename Fit", name).into_any_element()
             }
         };
-        let info = div().opacity(0.6).child(texture("icons/38_16_208", 16.0));
+        let session = self.shared.session.clone();
+        let info = div()
+            .id("info")
+            .opacity(0.6)
+            .hover(|style| style.opacity(1.0))
+            .on_click(move |event, window, cx| {
+                info::show(&session, (ship, Subject::Hull), event.position(), Side::Right, window, cx);
+            })
+            .child(texture(info::ICON, 16.0));
         let link = div()
             .id("link")
             .mx(u(2.0))
@@ -130,7 +143,7 @@ impl Corners {
             .flex()
             .items_center()
             .gap(u(2.0))
-            .child(tip("info-tip", "Show Info (not implemented yet)", info))
+            .child(tip_with("info-tip", bonuses::content(&self.shared.session, ship), info))
             .child(tip("link-tip", copied, link))
             .child(name)
             .into_any_element()
@@ -215,7 +228,7 @@ impl Render for Corners {
         let bays = bays.enumerate().filter(|(index, (_, usage))| *index < 2 || usage.total > 0.0 || usage.used > 0.0);
         let bays = bays.map(|(_, (bay, _))| bay.clone());
         layer
-            .child(self.name(current.title(), cx))
+            .child(self.name(current.title(), shown.fit().ship.type_id, cx))
             .child(violations(shown))
             .child(
                 div()

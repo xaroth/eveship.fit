@@ -95,6 +95,14 @@ impl Game {
         self.sde.get_type(type_id).and_then(|found| found.volume()).unwrap_or(0.0).into()
     }
 
+    /// How many charges a full module holds.
+    pub fn charges_per_load(&self, module: i32, charge: i32) -> u32 {
+        let capacity = self.sde.get_type(module).and_then(|found| found.capacity()).unwrap_or(0.0);
+        let volume = self.volume(charge);
+        // The slack is for volumes that are not exact as a float.
+        if volume > 0.0 { (f64::from(capacity) / volume * (1.0 + 1e-6)) as u32 } else { 0 }
+    }
+
     pub(crate) fn group(&self, id: i32) -> Option<eve::Group<'_>> {
         self.sde.root().groups()?.lookup_by_key(id, |group, id| group.key_compare_with_value(*id))
     }

@@ -15,6 +15,10 @@ pub enum Dragged {
     Type(i32),
     /// What is in a slot of the open fit, with its type.
     Slot(Slot, i32),
+    /// A type out of a bay.
+    Stored(Slot, i32),
+    /// A mutated item out of the cargo, by its place in the fit, with its type.
+    Item(usize, i32),
 }
 
 /// Where it is let go.
@@ -28,6 +32,9 @@ impl Dragged {
     pub fn preview(self, onto: Option<Onto>, copy: bool, session: &mut Session, cx: &mut Context<Session>) {
         match (self, onto) {
             (Self::Type(type_id), Some(onto)) => session.try_type(type_id, onto.slot(), cx),
+            (Self::Stored(bay, type_id), Some(onto)) if !copy => session.try_stored(bay, type_id, onto.slot(), cx),
+            (Self::Stored(_, type_id), Some(onto)) => session.try_type(type_id, onto.slot(), cx),
+            (Self::Item(at, type_id), Some(onto)) => session.try_item(at, type_id, onto.slot(), cx),
             (Self::Slot(from, _), Some(Onto::Slot(to))) => {
                 session.preview(|current| current.with_moved(from, to, copy), cx);
             }
@@ -40,6 +47,9 @@ impl Dragged {
         match (self, onto) {
             (Self::Hull(hull), _) => session.open(fitting::empty_fit(hull), cx),
             (Self::Type(type_id), onto) => session.fit_type(type_id, onto.slot(), cx),
+            (Self::Stored(bay, type_id), onto) if !copy => session.fit_stored(bay, type_id, onto.slot(), cx),
+            (Self::Stored(_, type_id), onto) => session.fit_type(type_id, onto.slot(), cx),
+            (Self::Item(at, type_id), onto) => session.fit_item(at, type_id, onto.slot(), cx),
             (Self::Slot(from, _), Onto::Slot(to)) => session.edit(|current| current.with_moved(from, to, copy), cx),
             (Self::Slot(from, _), Onto::Hull) => session.edit(|current| current.without(from), cx),
         }
@@ -47,7 +57,11 @@ impl Dragged {
 
     fn type_id(self) -> i32 {
         match self {
-            Self::Hull(type_id) | Self::Type(type_id) | Self::Slot(_, type_id) => type_id,
+            Self::Hull(type_id)
+            | Self::Type(type_id)
+            | Self::Slot(_, type_id)
+            | Self::Stored(_, type_id)
+            | Self::Item(_, type_id) => type_id,
         }
     }
 
