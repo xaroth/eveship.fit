@@ -200,6 +200,7 @@ dependencies = [
  "anyhow",
  "assets",
  "dirs 7.0.0",
+ "embed-resource",
  "fitting",
  "futures",
  "gpui",

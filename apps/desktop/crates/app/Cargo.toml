@@ -27,6 +27,10 @@ raw-window-handle = "0.6"
 rayon = "1"
 serde_json.workspace = true
 
+# The icon of the .exe. GPUI builds with it too.
+[build-dependencies]
+embed-resource = "3.0"
+
 # To move the window, which GPUI cannot.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }

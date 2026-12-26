@@ -46,6 +46,11 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, first, cx))),
             window_min_size: Some(size(px(min.0), px(min.1))),
             titlebar: Some(TitlebarOptions { title: Some("EVEShip.fit".into()), ..Default::default() }),
+            app_id: Some("eveship-fit".into()),
+            // Only X11 takes it from here.
+            icon: image::load_from_memory(include_bytes!("../icon/icon.png"))
+                .ok()
+                .map(|icon| Arc::new(icon.into_rgba8())),
             ..Default::default()
         };
         let opening = cx.open_window(options, move |window, cx| {
