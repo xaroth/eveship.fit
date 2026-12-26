@@ -135,11 +135,11 @@ impl Services {
         let type_id = content.type_id;
         let info_place = Place::default();
         let (anchor, info) = (info_place.clone(), (info.0, info.1.child(measure(&info_place))));
-        let show = cx.listener(move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx| {
+        let show = cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx| {
             let session = &this.shared.session;
             let Some(current) = session.read(cx).simulation() else { return };
             let Some(at) = current.fit().items.iter().position(|item| item.slot == slot) else { return };
-            info::show(session, (type_id, Subject::Item(at)), anchor.get(), Side::Right, window, cx);
+            info::show(session, (type_id, Subject::Item(at)), anchor.get(), Side::Right, cx);
         });
         let power = action("power", "icons/38_16_207", slot::power_label(content.state));
         let edit = |change: fn(&Simulation, Slot) -> Option<fitting::Fit>| {

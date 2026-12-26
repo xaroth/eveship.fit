@@ -7,13 +7,11 @@ use fitting::{
 use gpui::{App, Bounds, Div, Entity, Pixels, Window, div, prelude::*, rgb};
 
 use super::{
-    WHEEL,
+    arrange::Arrangement,
     info::{self, Side},
     lines,
-    wheel::UNITS,
 };
 use crate::{
-    root::SIZE,
     session::{Mutate, Mutating, Session},
     theme,
     ui::Entry,
@@ -32,8 +30,8 @@ pub fn press(session: &Entity<Session>, slot: Slot, back: bool, cx: &mut App) {
 
 /// Turns a module into its mutation at the base values, when it is none yet, and opens the window for it beside the
 /// slot, towards the middle of the wheel.
-fn mutate(session: &Entity<Session>, slot: Slot, anchor: Bounds<Pixels>, window: &Window, cx: &mut App) {
-    let left = anchor.center().x > window.viewport_size().width * ((WHEEL.0 + UNITS / 2.0) / SIZE.0);
+fn mutate(session: &Entity<Session>, slot: Slot, anchor: Bounds<Pixels>, cx: &mut App) {
+    let left = anchor.center().x > cx.global::<Arrangement>().wheel_middle();
     session.update(cx, |session, cx| {
         session.edit(|current| with_base_roll(current, slot), cx);
         cx.emit(Mutate { target: Mutating::Slot(slot), anchor, left });
@@ -92,7 +90,7 @@ pub fn menu(session: &Entity<Session>, current: &Simulation, slot: Slot, anchor:
         if game.can_mutate(base) && (item.mutation.is_none() || game.mutation_roll_of(item).is_some()) {
             let label = if item.mutation.is_some() { "Edit Mutation" } else { "Mutate" };
             let session = session.clone();
-            entries.push(Entry::new(label, move |window, cx| mutate(&session, slot, anchor, window, cx)));
+            entries.push(Entry::new(label, move |_, cx| mutate(&session, slot, anchor, cx)));
         }
         if item.mutation.is_some() {
             entries.push(Entry::new("Remove Mutation", edit(unmutated)));

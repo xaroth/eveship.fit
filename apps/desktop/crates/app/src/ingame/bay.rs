@@ -12,17 +12,20 @@ use gpui::{
 use gpui_base::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 
 use super::{
+    arrange::Arrangement,
     dragged::{Dragged, copies},
     fighters::Fighters,
     lines,
 };
 use crate::{
     layout::Shared,
-    root::SIZE,
     session::{ManageFighters, Mutate, Mutating, Session},
     textures::{Paint, Source},
     theme,
-    ui::{Entry, Place, Reach, action, dialog::editor_style, icon, measure, outline, texture, tip_with, type_icon, u},
+    ui::{
+        Entry, Place, Reach, action, dialog::editor_style, icon, measure, outline, texture, tip_with, type_icon, u,
+        window_sized,
+    },
 };
 
 /// EVE lets a ship have this many drones in space.
@@ -88,12 +91,8 @@ fn dropped(bay: Slot, dragged: Dragged, copy: bool, current: &Simulation) -> Opt
 }
 
 /// Where a click leaves an open bay open: the item browser, to add more from.
-fn keeps_open(position: Point<Pixels>, window: &Window) -> bool {
-    let unit = f32::from(window.rem_size());
-    let origin = super::origin(window);
-    let (x, y) = (f32::from(position.x - origin.x) / unit, f32::from(position.y - origin.y) / unit);
-    let (left, top, width, bottom) = super::BROWSER;
-    x >= left && x <= left + width && y >= top && y <= SIZE.1 - bottom
+fn keeps_open(position: Point<Pixels>, cx: &App) -> bool {
+    cx.global::<Arrangement>().browser().is_some_and(|browser| browser.contains(&position))
 }
 
 /// Another number of a row; none takes it out.
@@ -708,11 +707,11 @@ impl Render for Bay {
                     .child("m3"),
             );
         let popover = self.open.then(|| {
-            let close = cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            let close = cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 // A click on the bay itself already does, and one in a menu is not a click away.
                 let menu = this.shared.overlays.read(cx).is_open();
                 let mutating = this.shared.session.read(cx).popup.contains(&event.position);
-                if !this.hovered && !menu && !mutating && !keeps_open(event.position, window) {
+                if !this.hovered && !menu && !mutating && !keeps_open(event.position, cx) {
                     this.set_open(false, cx);
                 }
             });
@@ -730,7 +729,7 @@ impl Render for Bay {
                 .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| this.drop(*dragged, window, cx)))
                 .child(self.contents(current, &counts, window, cx));
             let content = div().pb(u(4.0)).relative().child(content).child(measure(&self.panel));
-            let anchored = anchored().anchor(Anchor::BottomLeft).snap_to_window().child(content);
+            let anchored = anchored().anchor(Anchor::BottomLeft).snap_to_window().child(window_sized(cx, content));
             div().absolute().left_0().top_0().child(deferred(anchored))
         });
         div().relative().flex().child(toggle).children(popover)

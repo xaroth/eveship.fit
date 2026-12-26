@@ -6,6 +6,7 @@ pub mod dialog;
 mod focus;
 mod icon;
 pub mod overlays;
+mod scale;
 mod tip;
 
 use gpui::{Rems, ScrollHandle, px, rems, rgb};
@@ -18,6 +19,7 @@ pub use button::{action, frame};
 pub use focus::{Reach, keys_within, outline, steps_back};
 pub use icon::{icon, texture, type_icon};
 pub use overlays::{Entry, Overlays};
+pub use scale::{set_scales, sized, window_sized};
 pub use tip::{bubble, tip, tip_wide, tip_with};
 
 /// EVE's pixels, which are as large as the window makes them.

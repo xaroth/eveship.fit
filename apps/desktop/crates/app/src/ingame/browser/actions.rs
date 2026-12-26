@@ -8,7 +8,7 @@ use crate::{
 };
 
 impl Browser {
-    /// The buttons below the list: save, import and copy.
+    /// The buttons below the list: save, import, copy and open on the website.
     pub(super) fn actions(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let session = self.shared.session.read(cx);
         let has_fit = session.simulation().is_some();
@@ -30,7 +30,18 @@ impl Browser {
                 this.shared.overlays.update(cx, |overlays, cx| overlays.open_menu(event.position(), entries, cx));
             }))
         });
+        let image = div().when(!has_fit, |image| image.opacity(0.5)).child(texture("windowicons/browser", 16.0));
+        let website = frame("website", has_fit).w(u(32.0)).child(image).when(has_fit, |button| {
+            button.on_click(cx.listener(|this, _, _, cx| {
+                let session = this.shared.session.read(cx);
+                let fit = session.game().zip(session.simulation());
+                if let Some(link) = fit.and_then(|(game, simulation)| game.to_link(simulation.fit())) {
+                    this.shared.clients.browse(&link, cx);
+                }
+            }))
+        });
         let buttons = div().flex_none().flex().gap(u(8.0)).mt(u(8.0));
-        buttons.child(save).child(import).child(tip("copy-tip", "Copy", copy))
+        let copy = tip("copy-tip", "Copy", copy);
+        buttons.child(save).child(import).child(copy).child(tip("website-tip", "Open on EVEShip.fit", website))
     }
 }

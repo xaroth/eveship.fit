@@ -208,9 +208,13 @@ dependencies = [
  "gpui_renderer_wgpu",
  "hologram",
  "image",
+ "objc2-app-kit 0.3.2",
  "online",
+ "raw-window-handle",
  "rayon",
  "serde_json",
+ "windows 0.62.2",
+ "x11rb",
 ]
 
 [[package]]

@@ -129,8 +129,8 @@ impl Corners {
             .focus_visible(|style| outline(style).opacity(1.0))
             .opacity(0.6)
             .hover(|style| style.opacity(1.0))
-            .on_click(move |_, window, cx| {
-                info::show(&session, (ship, Subject::Hull), place.get(), Side::Right, window, cx);
+            .on_click(move |_, _, cx| {
+                info::show(&session, (ship, Subject::Hull), place.get(), Side::Right, cx);
             })
             .child(texture(info::ICON, 16.0));
         let link = div()
@@ -145,7 +145,7 @@ impl Corners {
         let copied = if self.copied.is_some() { "Link copied" } else { "Link Fit" };
         div()
             .absolute()
-            .left(u(420.0))
+            .left(u(12.0))
             .top(u(69.0))
             .flex()
             .items_center()
@@ -217,7 +217,7 @@ impl Corners {
             .child(entries)
             .child(arrow("forward", "shared/triangleright", forward));
         let title = "Simulation History";
-        let place = div().absolute().left(u(599.0)).bottom(u(17.0)).flex().flex_col().gap(u(4.0));
+        let place = div().absolute().left(u(191.0)).bottom(u(17.0)).flex().flex_col().gap(u(4.0));
         // The services of a structure are where the title would be.
         if is_structure {
             place.child(tip("history-tip", title, bar))
@@ -242,7 +242,7 @@ impl Render for Corners {
             .child(
                 div()
                     .absolute()
-                    .left(u(419.0))
+                    .left(u(11.0))
                     .bottom(u(17.0))
                     .flex()
                     .flex_col()
@@ -283,7 +283,7 @@ fn violations(simulation: &Simulation) -> impl IntoElement {
         };
         tip_with(title, list, sign)
     });
-    div().absolute().left(u(420.0)).top(u(91.0)).flex().gap(u(14.0)).children(icons)
+    div().absolute().left(u(12.0)).top(u(91.0)).flex().gap(u(14.0)).children(icons)
 }
 
 /// What is left of the CPU and powergrid.
@@ -302,7 +302,7 @@ fn resources(simulation: &Simulation) -> impl IntoElement {
     };
     div()
         .absolute()
-        .right(u(293.0))
+        .right(u(10.0))
         .bottom(u(17.0))
         .flex()
         .flex_col()

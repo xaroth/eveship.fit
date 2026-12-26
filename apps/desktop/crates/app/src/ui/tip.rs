@@ -5,7 +5,7 @@ use gpui::{
     deferred, div, point, prelude::*, px, relative, rgb,
 };
 
-use super::u;
+use super::{scale, u};
 use crate::theme;
 
 type Content = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -51,12 +51,13 @@ impl RenderOnce for Tip {
         let shown = (hovered || focused) && !cx.has_active_drag();
         let bubble = shown.then(|| {
             // Only the bonuses of a ship are ever higher than this.
-            let highest = u(500.0).to_pixels(window.rem_size()).min(window.viewport_size().height * 0.6);
+            let highest = u(500.0).to_pixels(scale::window_rem(cx)).min(window.viewport_size().height * 0.6);
             let content = (self.content)(window, cx);
             let content =
                 div().id("tip-scroll").max_h(highest).overflow_y_scroll().track_scroll(&scroll).child(content);
             let content = content.into_any_element();
-            if self.wide { framed(content) } else { framed(content).max_w(u(320.0)) }
+            let framed = if self.wide { framed(content) } else { framed(content).max_w(u(320.0)) };
+            scale::window_sized(cx, framed)
         });
         let tip = state.clone();
         div()
@@ -90,8 +91,8 @@ impl RenderOnce for Tip {
     }
 }
 
-pub fn bubble(content: AnyElement) -> impl IntoElement {
-    framed(content).max_w(u(320.0))
+pub fn bubble(content: AnyElement, cx: &App) -> impl IntoElement + use<> {
+    scale::window_sized(cx, framed(content).max_w(u(320.0)))
 }
 
 fn framed(content: AnyElement) -> Div {

@@ -102,6 +102,7 @@ apps/desktop/crates/
     data      opens the cached data, and follows updates
     session   the open fit, its history and preview, and the saved fits
     layout    the layouts, and what they share
+    placement moves and resizes the window, per platform
     clients   the services asked over the internet; tests replace them
     prices    what the open fit costs
     ui/       buttons, icons, tooltips, menus and dialogs
@@ -114,6 +115,16 @@ milestone needs it.
 Another layout is a folder next to `ingame/` and a case of `Layout`. It gets `Shared`: the session, how far the data is,
 and the menus and dialogs. Nothing outside `ingame/` knows of its views, so the window can change its layout while a fit is
 open. There is no setting for it while there is one layout.
+
+The `ingame` layout is in three parts. The item browser and the statistics are at the left and right edge of the window
+and as high as it; their lists scroll. The centre, with the wheel and all around it, is centred in the room between them.
+Both can be closed. It is drawn in EVE's pixels at two scales, both in `ingame/arrange.rs`:
+
+- The panels, and tooltips, menus, dialogs and cards: `min(1, window width / (shown panels + centre))`. It is the rem size
+  of the window.
+- The centre: as large as fits the room left, at most 3. It is drawn with a rem size of its own.
+
+The smallest window is the centre at 0.6.
 
 Choices:
 
@@ -172,6 +183,10 @@ Aside from what milestones 3 to 5 still add:
 - Tab past the end of an open card or popover goes to the start of the window.
 - The editor of a mutated item and Show Info stay where they opened when the list under them scrolls.
 - The app has no page around the fitting window, so no character menu and no footer.
+- The panels are attached to the window. Closing one makes the window narrower by its width and opening one wider, with
+  the centre staying where it is on the screen. A maximized or fullscreen window stays, and the centre takes or gives the
+  room. On Wayland the window only changes width.
+- A button next to copy opens the fit on eveship.fit, in the browser.
 
 ## Risks
 

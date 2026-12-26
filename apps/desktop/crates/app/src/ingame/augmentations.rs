@@ -8,6 +8,7 @@ use gpui::{
 
 use super::{
     WHEEL,
+    arrange::Arrangement,
     dragged::{Dragged, Onto, copies},
     info::{self, Side},
     slot::type_tooltip,
@@ -127,10 +128,8 @@ impl Augmentations {
         self.shared.session.read(cx).simulation().map(places).unwrap_or_default()
     }
 
-    fn hit(&self, position: Point<Pixels>, window: &Window, cx: &Context<Self>) -> Option<(Target, Place)> {
-        let unit = f32::from(window.rem_size());
-        let origin = super::origin(window);
-        let (x, y) = (f32::from(position.x - origin.x) / unit, f32::from(position.y - origin.y) / unit);
+    fn hit(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<(Target, Place)> {
+        let (x, y) = cx.global::<Arrangement>().locate(position);
         let (x, y) = (x - middle().0, y - middle().1);
         let (angle, radius) = (x.atan2(-y).to_degrees(), x.hypot(y));
         let outside = RADIUS + SIZE / 2.0;
@@ -149,10 +148,10 @@ impl Augmentations {
         })
     }
 
-    fn hover(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+    fn hover(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         self.keyed = false;
         // The actions are only there for the slot the pointer comes from.
-        let target = self.hit(event.position, window, cx).map(|(target, _)| target).filter(|target| {
+        let target = self.hit(event.position, cx).map(|(target, _)| target).filter(|target| {
             let same = |before: Target| (before.kind, before.position) == (target.kind, target.position);
             target.action.is_none() || self.hovered.is_some_and(same)
         });
@@ -162,12 +161,12 @@ impl Augmentations {
         }
     }
 
-    fn click(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((target, place)) = self.hit(event.position(), window, cx) else { return };
-        self.act(target.action, place, window, cx);
+    fn click(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
+        let Some((target, place)) = self.hit(event.position(), cx) else { return };
+        self.act(target.action, place, cx);
     }
 
-    fn act(&mut self, action: Option<Action>, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+    fn act(&mut self, action: Option<Action>, place: Place, cx: &mut Context<Self>) {
         match (action, place.slot) {
             (Some(Action::Unfit), Some(slot)) => {
                 self.shared.session.update(cx, |session, cx| session.edit(|current| current.without(slot), cx));
@@ -176,8 +175,8 @@ impl Augmentations {
                 if let Some(what) = self.subject(&place, cx) {
                     let side = Self::side(place.kind);
                     let at = at(place.kind, place.position as f32, action_radius(1));
-                    let anchor = super::square(window, at, ACTION_SIZE);
-                    info::show(&self.shared.session, what, anchor, side, window, cx);
+                    let anchor = cx.global::<Arrangement>().square(at, ACTION_SIZE);
+                    info::show(&self.shared.session, what, anchor, side, cx);
                 }
             }
             (Some(_), _) => {}
@@ -209,13 +208,17 @@ impl Augmentations {
                     .left(u(x - size / 2.0))
                     .top(u(y - size / 2.0))
                     .size(u(size))
+                    // Not the whole layer, which would take the drops of the wheel from under it.
+                    .when(action.is_none(), |key| {
+                        key.on_drop(cx.listener(|this, dragged: &Dragged, window, cx| this.drop(*dragged, window, cx)))
+                    })
                     // A slot lights up as under the pointer.
                     .when(action.is_some(), |key| key.focus_visible(outline))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         // Those of the pointer are the layer's.
                         if matches!(event, ClickEvent::Keyboard(_)) {
                             cx.stop_propagation();
-                            this.act(action, place, window, cx);
+                            this.act(action, place, cx);
                         }
                     }));
                 keys.push(key);
@@ -242,11 +245,12 @@ impl Augmentations {
         self.shared.session.update(cx, |session, cx| session.browse(slot, cx));
     }
 
-    fn menu(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, place)) = self.hit(event.position, window, cx) else { return };
+    fn menu(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let Some((_, place)) = self.hit(event.position, cx) else { return };
         let mut entries = Vec::new();
         if let Some(what) = self.subject(&place, cx) {
-            let anchor = super::square(window, at(place.kind, place.position as f32, RADIUS), SIZE);
+            let at = at(place.kind, place.position as f32, RADIUS);
+            let anchor = cx.global::<Arrangement>().square(at, SIZE);
             let entry = info::entry("Show Info", &self.shared.session, what, anchor, Self::side(place.kind));
             entries.extend([entry, Entry::Separator]);
         }
@@ -267,9 +271,9 @@ impl Augmentations {
     }
 
     /// Where a type goes that is let go here.
-    fn onto(&self, dragged: Dragged, position: Point<Pixels>, window: &Window, cx: &Context<Self>) -> Option<Onto> {
+    fn onto(&self, dragged: Dragged, position: Point<Pixels>, cx: &Context<Self>) -> Option<Onto> {
         let (Dragged::Type(type_id) | Dragged::Stored(_, type_id)) = dragged else { return None };
-        let (_, place) = self.hit(position, window, cx)?;
+        let (_, place) = self.hit(position, cx)?;
         let placement = self.shared.session.read(cx).game()?.placement(type_id)?;
         let fits = match placement {
             Placement::Slot(slot @ Slot::Implant(_)) => place.slot == Some(slot),
@@ -279,17 +283,17 @@ impl Augmentations {
         fits.then_some(Onto::Hull)
     }
 
-    fn drag(&mut self, event: &DragMoveEvent<Dragged>, window: &Window, cx: &mut Context<Self>) {
+    fn drag(&mut self, event: &DragMoveEvent<Dragged>, cx: &mut Context<Self>) {
         let dragged = *event.drag(cx);
         // The wheel takes care of the rest.
-        if let Some(onto) = self.onto(dragged, event.event.position, window, cx) {
+        if let Some(onto) = self.onto(dragged, event.event.position, cx) {
             let copy = copies(event.event.modifiers);
             self.shared.session.update(cx, |session, cx| dragged.preview(Some(onto), copy, session, cx));
         }
     }
 
     fn drop(&mut self, dragged: Dragged, window: &Window, cx: &mut Context<Self>) {
-        if let Some(onto) = self.onto(dragged, window.mouse_position(), window, cx) {
+        if let Some(onto) = self.onto(dragged, window.mouse_position(), cx) {
             let copy = copies(window.modifiers());
             self.shared.session.update(cx, |session, cx| dragged.drop(onto, copy, session, cx));
         }
@@ -339,7 +343,7 @@ impl Augmentations {
             (None, None) => div().child(format!("Empty {name}{number}")),
         };
         let (x, y) = at(place.kind, place.position as f32, RADIUS);
-        Some(super::tooltip_at((x, y - SIZE / 2.0), content))
+        Some(super::tooltip_at((x, y - SIZE / 2.0), content, cx))
     }
 }
 
@@ -396,11 +400,15 @@ impl Render for Augmentations {
         });
         let tooltip = self.tooltip(&places, cx);
         layer
-            .on_mouse_move(cx.listener(|this, event, window, cx| this.hover(event, window, cx)))
-            .on_click(cx.listener(|this, event, window, cx| this.click(event, window, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, event, window, cx| this.menu(event, window, cx)))
-            .on_drag_move(cx.listener(|this, event, window, cx| this.drag(event, window, cx)))
-            .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| this.drop(*dragged, window, cx)))
+            .on_mouse_move(cx.listener(|this, event, _, cx| this.hover(event, cx)))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if !over && !this.keyed && this.hovered.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(|this, event, _, cx| this.click(event, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, event, _, cx| this.menu(event, cx)))
+            .on_drag_move(cx.listener(|this, event, _, cx| this.drag(event, cx)))
             .when_some(dragged, |layer, dragged| layer.on_drag(dragged, Dragged::image))
             .child(
                 canvas(

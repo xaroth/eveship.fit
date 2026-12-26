@@ -197,31 +197,31 @@ impl Wheel {
         found.map_or_else(Bounds::default, |(_, at, size)| self.square(at, size))
     }
 
-    fn info(&self, slot: Slot, action: Action, window: &Window, cx: &mut App) {
+    fn info(&self, slot: Slot, action: Action, cx: &mut App) {
         let Some(current) = self.shared.session.read(cx).simulation() else { return };
         let Some(content) = current.content(slot) else { return };
         let type_id = if action == Action::ChargeInfo { content.charge } else { Some(content.type_id) };
         let at = current.fit().items.iter().position(|item| item.slot == slot);
         if let Some((type_id, at)) = type_id.zip(at) {
             let anchor = self.place(current, Target::Action(slot, action));
-            info::show(&self.shared.session, (type_id, Subject::Item(at)), anchor, Side::Inward, window, cx);
+            info::show(&self.shared.session, (type_id, Subject::Item(at)), anchor, Side::Inward, cx);
         }
     }
 
-    fn click(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn click(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
         if let Some(target) = self.target(event.position(), cx) {
-            self.act(target, event.modifiers().shift, window, cx);
+            self.act(target, event.modifiers().shift, cx);
         }
     }
 
-    fn act(&mut self, target: Target, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn act(&mut self, target: Target, back: bool, cx: &mut Context<Self>) {
         match target {
             Target::Slot(slot) => slot::press(&self.shared.session, slot, back, cx),
             Target::Action(slot, action) => match action {
                 Action::RemoveCharge => self.edit(|current| current.without_charge(slot), cx),
                 Action::Unfit => self.edit(|current| current.without(slot), cx),
                 Action::Power => self.edit(|current| slot::toggled_power(current, slot), cx),
-                Action::ChargeInfo | Action::Info => self.info(slot, action, window, cx),
+                Action::ChargeInfo | Action::Info => self.info(slot, action, cx),
                 Action::Module => {}
             },
             Target::Mode(mode) => self.edit(|current| Some(current.with_mode(mode)), cx),
@@ -331,15 +331,15 @@ impl Wheel {
                 .size(px(size * unit))
                 // A slot lights up as under the pointer.
                 .when(!matches!(target, Target::Slot(_)), |key| key.focus_visible(outline))
-                .on_key_down(cx.listener(move |this, event, window, cx| {
+                .on_key_down(cx.listener(move |this, event, _, cx| {
                     if steps_back(event) {
-                        this.act(target, true, window, cx);
+                        this.act(target, true, cx);
                     }
                 }))
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     // Those of the pointer are the wheel's.
                     if matches!(event, ClickEvent::Keyboard(_)) {
-                        this.act(target, false, window, cx);
+                        this.act(target, false, cx);
                     }
                 }))
         });
@@ -394,7 +394,7 @@ impl Render for Wheel {
             .when_some(self.carried(cx), |wheel, dragged| wheel.on_drag(dragged, Dragged::image))
             .on_drag_move(cx.listener(|this, event, _, cx| this.drag_over(event, cx)))
             .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| this.drop(*dragged, window, cx)))
-            .on_click(cx.listener(|this, event, window, cx| this.click(event, window, cx)))
+            .on_click(cx.listener(|this, event, _, cx| this.click(event, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, event, _, cx| this.menu(event, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event, _, cx| this.mouse_down(event, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag = None))
@@ -461,7 +461,7 @@ impl Wheel {
             Target::Mode(mode) => div().child(name(mode)),
         };
         let ((x, y), below) = pieces::tooltip_place(current, target);
-        let content = bubble(content.into_any_element());
+        let content = bubble(content.into_any_element(), cx);
         let anchor = if below { Anchor::TopCenter } else { Anchor::BottomCenter };
         let content = anchored().anchor(anchor).snap_to_window_with_margin(px(4.0)).child(content);
         let place = div().absolute().left(u(x + UNITS / 2.0)).top(u(y + UNITS / 2.0));

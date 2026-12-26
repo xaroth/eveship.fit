@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, App, ClipboardItem, Context, FocusHandle, KeyBinding, Window, actions, div, prelude::*, px, relative, rgb,
+    AnyView, App, ClipboardItem, Context, FocusHandle, KeyBinding, Window, actions, div, prelude::*, relative, rgb,
 };
 
 use crate::{
@@ -14,13 +14,12 @@ use crate::{
     prices::Prices,
     saved::Saved,
     session::Session,
-    textures, theme,
+    theme,
     ui::{Overlays, overlays::close, u},
 };
 
-/// How large the content is in EVE's pixels; the window scales it to fit.
+/// Of the first window, which fits all of a layout at the size of EVE's pixels.
 pub const SIZE: (f32, f32) = (1380.0, 694.0);
-const SCALES: (f32, f32) = (0.6, 3.0);
 
 actions!(
     eveship_fit,
@@ -66,8 +65,6 @@ pub struct Root {
     shared: Shared,
     layout: AnyView,
     focus: FocusHandle,
-    /// Pixels of the screen for each of EVE's, which the icons are made for.
-    icon_scale: f32,
 }
 
 impl Root {
@@ -89,7 +86,7 @@ impl Root {
         let prices = cx.new(|cx| Prices::new(session.clone(), clients.clone(), cx));
         let shared = Shared { session, loading, overlays, prices, clients };
         let layout = layout.build(shared.clone(), window, cx);
-        Self { shared, layout, focus, icon_scale: 0.0 }
+        Self { shared, layout, focus }
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -131,20 +128,6 @@ impl Root {
         }
     }
 
-    fn scale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let viewport = window.viewport_size();
-        let scale = (f32::from(viewport.width) / SIZE.0).min(f32::from(viewport.height) / SIZE.1);
-        let scale = scale.clamp(SCALES.0, SCALES.1);
-        window.set_rem_size(px(scale));
-        let icon_scale = scale * window.scale_factor();
-        if icon_scale != self.icon_scale {
-            self.icon_scale = icon_scale;
-            if let Some(textures) = cx.default_global::<textures::Current>().0.clone() {
-                textures.forget_icons(cx);
-            }
-        }
-    }
-
     #[cfg(test)]
     pub fn parts(&self) -> (&Shared, &AnyView) {
         (&self.shared, &self.layout)
@@ -152,8 +135,7 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.scale(window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .track_focus(&self.focus)
             .key_context("Root")
@@ -163,9 +145,6 @@ impl Render for Root {
             .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| this.walk(true, window, cx)))
             .relative()
             .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
             .bg(rgb(theme::BACKGROUND))
             .text_color(rgb(theme::TEXT))
             .font_family("Noto Sans")

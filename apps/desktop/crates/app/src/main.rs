@@ -7,6 +7,7 @@ mod data;
 mod import;
 mod ingame;
 mod layout;
+mod placement;
 mod prices;
 mod root;
 mod saved;
@@ -36,13 +37,14 @@ fn main() {
             }
         })
         .detach();
+        let mut first = size(px(root::SIZE.0), px(root::SIZE.1));
+        if let Some(display) = cx.primary_display() {
+            first = first.min(&display.visible_bounds().size);
+        }
+        let min = Layout::default().min_size();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(root::SIZE.0), px(root::SIZE.1)),
-                cx,
-            ))),
-            window_min_size: Some(size(px(0.6 * root::SIZE.0), px(0.6 * root::SIZE.1))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, first, cx))),
+            window_min_size: Some(size(px(min.0), px(min.1))),
             titlebar: Some(TitlebarOptions { title: Some("EVEShip.fit".into()), ..Default::default() }),
             ..Default::default()
         };

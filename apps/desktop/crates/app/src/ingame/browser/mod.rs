@@ -364,11 +364,8 @@ impl Browser {
             }
         }
         let scroll = self.page().scroll.clone();
-        // Unknown until it is drawn once.
-        let height = match f32::from(scroll.bounds().size.height) / unit {
-            height if height > 0.0 => height,
-            _ => crate::root::SIZE.1,
-        };
+        // No less than the list shows, also before it is drawn and while the window grows.
+        let height = f32::from(window.viewport_size().height) / unit;
         let (range, above, below) = tree::visible(&rows, -f32::from(scroll.offset().y) / unit, height);
         let marked = self.cursor.filter(|cursor| cursor.marked && self.tree_focus.is_focused(window));
         let drawn: Vec<_> = range
@@ -618,9 +615,9 @@ impl Browser {
             .child(measure(&info_place))
             .opacity(0.6)
             .hover(|style| style.opacity(1.0))
-            .on_click(move |_, window, cx| {
+            .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                info::show(&session, (type_id, Subject::Type), info_place.get(), Side::Right, window, cx);
+                info::show(&session, (type_id, Subject::Type), info_place.get(), Side::Right, cx);
             })
             .child(texture(info::ICON, 16.0));
         leaf()

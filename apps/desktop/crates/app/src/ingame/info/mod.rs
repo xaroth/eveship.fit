@@ -11,10 +11,10 @@ use gpui::{
     Render, ScrollHandle, Subscription, Task, Window, canvas, deferred, div, point, prelude::*, px, relative, rgb,
 };
 
-use super::{WHEEL, wheel::UNITS};
+use super::arrange::Arrangement;
 use crate::{
     layout::Shared,
-    root::{Close, SIZE},
+    root::Close,
     session::{Session, ShowInfo},
     textures::{Paint, Source},
     theme,
@@ -44,14 +44,12 @@ pub fn show(
     (type_id, subject): (i32, Subject),
     anchor: Bounds<Pixels>,
     side: Side,
-    window: &Window,
     cx: &mut App,
 ) {
-    let middle = window.viewport_size().width * ((WHEEL.0 + UNITS / 2.0) / SIZE.0);
     let left = match side {
         Side::Left => true,
         Side::Right => false,
-        Side::Inward => anchor.center().x > middle,
+        Side::Inward => anchor.center().x > cx.global::<Arrangement>().wheel_middle(),
     };
     session.update(cx, |_, cx| cx.emit(ShowInfo { type_id, subject, anchor, left }));
 }
@@ -65,7 +63,7 @@ pub fn entry(
     side: Side,
 ) -> Entry {
     let session = session.clone();
-    Entry::new(label, move |window, cx| show(&session, what, anchor, side, window, cx)).icon(ICON)
+    Entry::new(label, move |_, cx| show(&session, what, anchor, side, cx)).icon(ICON)
 }
 
 /// A slot as EVE names it, like "Mid Slot 2".

@@ -1,6 +1,7 @@
 //! The services the app asks over the internet, behind a trait so that tests stay offline.
 
 use anyhow::Result;
+use gpui::App;
 use online::{Esi, MarketPrices, ZKillboard};
 
 /// The calls block, so make them off the UI thread; all but `known_price`.
@@ -12,6 +13,11 @@ pub trait Clients: Send + Sync {
     fn price(&self, type_id: i32) -> Result<Option<f64>>;
     /// What `price` gave before.
     fn known_price(&self, type_id: i32) -> Option<Option<f64>>;
+
+    /// Shows a page in the browser; a seam so that tests open none.
+    fn browse(&self, url: &str, cx: &App) {
+        cx.open_url(url);
+    }
 }
 
 #[derive(Default)]

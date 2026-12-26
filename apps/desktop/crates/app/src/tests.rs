@@ -8,14 +8,18 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use fitting::{Slot, State, Subject};
 use gpui::{
-    AppContext, ClipboardItem, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    App, AppContext, ClipboardItem, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, WindowHandle,
     point, px, size,
 };
 
 use crate::{
     clients::Clients,
-    ingame::{Ingame, browser::Listing},
+    ingame::{
+        Ingame,
+        arrange::{Arrangement, TOP},
+        browser::Listing,
+    },
     layout::{Layout, Shared},
     root::{self, Dirs, Root},
 };
@@ -31,6 +35,8 @@ struct Fake {
     killmail: Option<&'static str>,
     /// Of zKillboard.
     asked: Mutex<Vec<i32>>,
+    /// The pages that would have opened in a browser.
+    browsed: Mutex<Vec<String>>,
 }
 
 impl Clients for Fake {
@@ -49,6 +55,10 @@ impl Clients for Fake {
 
     fn known_price(&self, type_id: i32) -> Option<Option<f64>> {
         self.asked.lock().unwrap().contains(&type_id).then_some(self.zkillboard)
+    }
+
+    fn browse(&self, url: &str, _: &App) {
+        self.browsed.lock().unwrap().push(url.to_owned());
     }
 }
 
@@ -71,14 +81,23 @@ impl Driver {
         Self::with(name, Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/eve-data"), clients)
     }
 
+    fn sized(name: &str, size: (f32, f32)) -> Self {
+        let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/eve-data");
+        Self::open(name, cache, Arc::default(), size)
+    }
+
     fn with(name: &str, cache: std::path::PathBuf, clients: Arc<Fake>) -> Self {
+        Self::open(name, cache, clients, root::SIZE)
+    }
+
+    fn open(name: &str, cache: std::path::PathBuf, clients: Arc<Fake>, (width, height): (f32, f32)) -> Self {
         let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("DejaVu Sans"));
         let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), gpui_platform::current_headless_renderer);
         let data = std::env::temp_dir().join(format!("eveship-fit-{name}-{}", std::process::id()));
         cx.update(root::init);
         let dirs = Dirs { cache, data: data.clone() };
         let window = cx
-            .open_window(size(px(root::SIZE.0), px(root::SIZE.1)), |window, cx| {
+            .open_window(size(px(width), px(height)), |window, cx| {
                 cx.new(|cx| Root::new(dirs, clients, Layout::default(), window, cx))
             })
             .unwrap();
@@ -140,6 +159,25 @@ impl Driver {
     fn on_wheel(&mut self, at: (f32, f32)) -> Point<Pixels> {
         let (_, layout) = self.parts();
         self.cx.update(|cx| layout.read(cx).wheel().read(cx).position(at))
+    }
+
+    fn arrangement(&mut self) -> Arrangement {
+        self.cx.update(|cx| *cx.global::<Arrangement>())
+    }
+
+    /// Of a place in the panel at the left, as it is at the first size.
+    fn in_browser(&mut self, at: Point<Pixels>) -> Point<Pixels> {
+        at * self.arrangement().panel
+    }
+
+    /// Of a place in the centre block.
+    fn in_centre(&mut self, at: (f32, f32)) -> Point<Pixels> {
+        self.arrangement().place(at)
+    }
+
+    fn scroll(&mut self, position: Point<Pixels>, by: f32) {
+        let delta = ScrollDelta::Pixels(point(px(0.0), px(by)));
+        self.event(PlatformInput::Scroll(ScrollEvent { position, delta, ..Default::default() }));
     }
 
     fn event(&mut self, event: PlatformInput) {
@@ -213,7 +251,8 @@ impl Driver {
     }
 
     fn search(&mut self, text: &str) {
-        self.click(SEARCH, Modifiers::default());
+        let search = self.in_browser(SEARCH);
+        self.click(search, Modifiers::default());
         self.cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned())));
         self.key("ctrl-a");
         self.key("ctrl-v");
@@ -235,11 +274,16 @@ impl Drop for Driver {
     }
 }
 
-const SEARCH: Point<Pixels> = Point { x: px(200.0), y: px(112.0) };
+const SEARCH: Point<Pixels> = Point { x: px(200.0), y: px(TOP + 48.0) };
 /// The count of the only row in the cargo.
 const COUNT: Point<Pixels> = Point { x: px(470.0), y: px(535.0) };
 /// The first row of the list in the item browser.
-const FIRST_ROW: Point<Pixels> = Point { x: px(120.0), y: px(184.0) };
+const FIRST_ROW: Point<Pixels> = Point { x: px(120.0), y: px(TOP + 120.0) };
+/// The top of that row, in pixels of the screenshot divided by its scale.
+const LIST: u32 = TOP as u32 + 108;
+/// The middles of the tabs that show and hide the panels, in the centre block.
+const BROWSER_TAB: (f32, f32) = (30.0, 173.0);
+const STATISTICS_TAB: (f32, f32) = (660.0, 215.0);
 
 fn below(rows: f32) -> Point<Pixels> {
     FIRST_ROW + point(px(0.0), px(rows * 24.0))
@@ -413,7 +457,7 @@ fn renames_and_saves_a_fit() {
 /// The top of the row the keys are on, by the colour behind it.
 fn marked(shot: &image::RgbaImage) -> Option<u32> {
     let hover = image::Rgba([0x19, 0x20, 0x24, 0xff]);
-    (170..660).find(|&y| *shot.get_pixel(600, 2 * y) == hover)
+    (LIST - 2..660).find(|&y| *shot.get_pixel(600, 2 * y) == hover)
 }
 
 #[test]
@@ -425,17 +469,17 @@ fn walks_the_item_browser_with_the_keys() {
     // Frigate, Minmatar, Rifter and what is saved for it.
     driver.search("rifter");
     keys(&mut driver, &["down"]);
-    assert_eq!(marked(&driver.screenshot("app-keys-first")), Some(172));
+    assert_eq!(marked(&driver.screenshot("app-keys-first")), Some(LIST));
     keys(&mut driver, &["enter", "down", "right", "right"]);
-    assert_eq!(marked(&driver.screenshot("app-keys-hull")), Some(220));
+    assert_eq!(marked(&driver.screenshot("app-keys-hull")), Some(LIST + 48));
     keys(&mut driver, &["right", "right"]);
-    assert_eq!(marked(&driver.screenshot("app-keys-leaf")), Some(252));
+    assert_eq!(marked(&driver.screenshot("app-keys-leaf")), Some(LIST + 80));
     keys(&mut driver, &["shift-up"]);
-    assert_eq!(marked(&driver.screenshot("app-keys-leaf")), Some(252));
+    assert_eq!(marked(&driver.screenshot("app-keys-leaf")), Some(LIST + 80));
     keys(&mut driver, &["left"]);
-    assert_eq!(marked(&driver.screenshot("app-keys-parent")), Some(220));
+    assert_eq!(marked(&driver.screenshot("app-keys-parent")), Some(LIST + 48));
     keys(&mut driver, &["end"]);
-    assert_eq!(marked(&driver.screenshot("app-keys-end")), Some(252));
+    assert_eq!(marked(&driver.screenshot("app-keys-end")), Some(LIST + 80));
     keys(&mut driver, &["home", "up"]);
     assert_eq!(marked(&driver.screenshot("app-keys-search")), None);
     // Typing is back in the search, which leaves nothing to find.
@@ -447,7 +491,7 @@ fn walks_the_item_browser_with_the_keys() {
     let last = marked(&driver.screenshot("app-keys-scrolled")).unwrap();
     assert!(last > 400, "the last row is at {last}");
     keys(&mut driver, &["home"]);
-    assert_eq!(marked(&driver.screenshot("app-keys-home")), Some(172));
+    assert_eq!(marked(&driver.screenshot("app-keys-home")), Some(LIST));
 
     // A click leaves no mark, and the keys go on from its row.
     driver.click(below(1.0), Modifiers::default());
@@ -546,7 +590,7 @@ fn launches_and_manages_fighters() {
     driver.key("escape");
     driver.screenshot("fighters-closed");
     // Manage, in the statistics, opens the bay again: its first tube is there to be emptied.
-    driver.click(at(1328.0, 589.0), none);
+    driver.click(at(1328.0, TOP + 525.0), none);
     driver.move_to(elsewhere, false);
     driver.settle();
     driver.screenshot("fighters-manage");
@@ -832,11 +876,7 @@ fn tells_the_bonuses_of_a_ship() {
     driver.move_to(point(px(84.0), below(2.0).y), false);
     driver.screenshot("app-bonuses-hull");
     // They are higher than a tooltip gets, and the wheel over the hull goes through them.
-    driver.event(PlatformInput::Scroll(ScrollEvent {
-        position: point(px(84.0), below(2.0).y),
-        delta: ScrollDelta::Pixels(point(px(0.0), px(-1000.0))),
-        ..Default::default()
-    }));
+    driver.scroll(point(px(84.0), below(2.0).y), -1000.0);
     driver.screenshot("app-bonuses-scrolled");
 
     driver.paste("[Rifter, Test]");
@@ -854,10 +894,10 @@ fn picks_and_makes_damage_profiles() {
     driver.screenshot("app-profile-uniform");
     let none = Modifiers::default();
     let at = |x: f32, y: f32| point(px(x), px(y));
-    let picker = at(1260.0, 219.0);
+    let picker = at(1260.0, TOP + 155.0);
     driver.click(picker, none);
     driver.screenshot("app-profile-menu");
-    driver.click(at(1200.0, 275.0), none);
+    driver.click(at(1200.0, TOP + 211.0), none);
     driver.screenshot("app-profile-new");
 
     let (shared, _) = driver.parts();
@@ -887,13 +927,13 @@ fn picks_and_makes_damage_profiles() {
 
     driver.click(picker, none);
     driver.screenshot("app-profile-menu-custom");
-    driver.click(at(1200.0, 244.0), none);
+    driver.click(at(1200.0, TOP + 180.0), none);
     assert!(ehp(&mut driver) != hull);
     assert_eq!(profiles(&mut driver), (1, None));
 
     // The pencil of the only one of them.
     driver.click(picker, none);
-    driver.click(at(1280.0, 270.0), none);
+    driver.click(at(1280.0, TOP + 206.0), none);
     driver.screenshot("app-profile-edit");
     driver.key("end");
     driver.paste(" 2");
@@ -1059,4 +1099,147 @@ fn removes_rows_of_a_bay_one_after_the_other() {
     driver.screenshot("remove-rows-closed");
     driver.key("enter");
     driver.screenshot("remove-rows-again");
+}
+
+/// Implants, boosters, drones, cargo and modules that need charges.
+const FULL: &str = "[Vexor, Full]
+Drone Damage Amplifier II
+Damage Control II
+
+10MN Afterburner II
+Stasis Webifier II
+
+200mm AutoCannon II, Republic Fleet EMP S
+
+
+Hammerhead II x5
+
+High-grade Snake Alpha
+Inherent Implants 'Squire' Capacitor Management EM-801
+Standard Blue Pill Booster
+
+Damage Control II x1";
+
+#[test]
+fn lays_out_every_size() {
+    let none = Modifiers::default();
+    for size in [(1380.0, 694.0), (1835.0, 690.0), (1373.0, 955.0), (1000.0, 600.0), (2560.0, 1300.0)] {
+        let name = |what: &str| format!("layout-{}x{}{what}", size.0, size.1);
+        let mut driver = Driver::sized("layout", size);
+        driver.settle();
+        driver.paste(FULL);
+        driver.settle();
+        driver.screenshot(&name(""));
+
+        let gun = driver.on_wheel((-136.9, -194.7));
+        let before = driver.state(Slot::High(0));
+        driver.click(gun, none);
+        assert_ne!(driver.state(Slot::High(0)), before);
+
+        // The first implant, and the action that takes it out.
+        let implant = driver.in_centre((28.8, 348.3));
+        driver.move_to(implant, false);
+        driver.settle();
+        driver.screenshot(&name("-implant"));
+        assert!(driver.type_in(Slot::Implant(1)).is_some());
+        let unfit = driver.in_centre((55.1, 345.6));
+        driver.click(unfit, none);
+        assert_eq!(driver.type_in(Slot::Implant(1)), None);
+
+        // And back from the browser.
+        driver.show(Listing::Implants);
+        driver.search("high-grade snake alpha");
+        let group = driver.in_browser(FIRST_ROW);
+        driver.click(group, none);
+        let row = driver.in_browser(below(1.0));
+        driver.drag(row, implant);
+        driver.drop(implant);
+        assert_eq!(driver.type_in(Slot::Implant(1)).as_deref(), Some("High-grade Snake Alpha"));
+
+        // From the browser onto a slot and onto a bay.
+        driver.show(Listing::Modules);
+        driver.search("overdrive injector system ii");
+        let row = driver.in_browser(FIRST_ROW);
+        let low = driver.on_wheel((143.6, 189.8));
+        driver.drag(row, low);
+        driver.drop(low);
+        assert_eq!(driver.type_in(Slot::Low(0)).as_deref(), Some("Overdrive Injector System II"));
+        let bay = driver.in_centre((28.0, 624.0));
+        driver.click(bay, none);
+        driver.settle();
+        driver.screenshot(&name("-bay"));
+        driver.drag(row, bay);
+        driver.drop(bay);
+        driver.key("escape");
+        driver.key("escape");
+
+        // A headless window keeps its size, as a maximized one does: the centre takes the room.
+        for (what, tabs) in [
+            ("-no-browser", &[BROWSER_TAB][..]),
+            ("-no-statistics", &[BROWSER_TAB, STATISTICS_TAB]),
+            ("-neither", &[BROWSER_TAB]),
+        ] {
+            for &tab in tabs {
+                let tab = driver.in_centre(tab);
+                driver.click(tab, none);
+            }
+            driver.settle();
+            driver.screenshot(&name(what));
+        }
+    }
+}
+
+#[test]
+fn scrolls_statistics_that_do_not_fit() {
+    // The panels scale with the width, so they only run out of height when the window is low for it.
+    for (width, height) in [(1000.0, 600.0), (1380.0, 500.0)] {
+        // With a price, which stays where it is.
+        let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/eve-data");
+        let market = Some(Arc::new(HashMap::new()));
+        let clients = Arc::new(Fake { market, zkillboard: Some(1_000_000.0), ..Default::default() });
+        let mut driver = Driver::open("scrolls", cache, clients, (width, height));
+        driver.settle();
+        for ship in ["Thanatos", "Astrahus"] {
+            driver.paste(&format!("[{ship}, Test]"));
+            driver.settle();
+            let name = format!("layout-statistics-{ship}-{width}x{height}");
+            let top = driver.screenshot(&name);
+            let panel = driver.arrangement().panel;
+            let over = point(px(width - 140.0 * panel), px(300.0));
+            driver.move_to(over, false);
+            driver.scroll(over, -2000.0);
+            driver.settle();
+            let end = driver.screenshot(&format!("{name}-scrolled"));
+            let x = (2.0 * (width - 280.0 * panel)) as u32;
+            let part = |shot: &image::RgbaImage, y, height| {
+                image::imageops::crop_imm(shot, x, y, shot.width() - x, height).to_image()
+            };
+            let all = 2 * height as u32;
+            assert_eq!(part(&top, 0, all) != part(&end, 0, all), height == 500.0, "{ship} at {width}x{height}");
+            // The price stays below what scrolls.
+            assert!(part(&top, all - 50, 50) == part(&end, all - 50, 50));
+        }
+    }
+}
+
+#[test]
+fn opens_the_fit_on_the_website() {
+    let clients = Arc::new(Fake::default());
+    let mut driver = Driver::online("website", clients.clone());
+    driver.settle();
+    let button = point(px(262.0), px(662.0));
+    driver.click(button, Modifiers::default());
+    assert!(clients.browsed.lock().unwrap().is_empty());
+
+    driver.paste(RIFTER);
+    driver.settle();
+    driver.click(button, Modifiers::default());
+    driver.screenshot("website-button");
+    let (shared, _) = driver.parts();
+    let link = driver.cx.update(|cx| {
+        let session = shared.session.read(cx);
+        session.game().unwrap().to_link(session.simulation().unwrap().fit()).unwrap()
+    });
+    assert!(link.starts_with("https://eveship.fit/?fit=esf1:"));
+    assert_eq!(*clients.browsed.lock().unwrap(), [link]);
 }

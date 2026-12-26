@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use fitting::format::{Rounding, clock, duration, hitpoints, number};
 use fitting::{Simulation, Slot};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, IntoElement, PathBuilder, Window, canvas, div, point, prelude::*, px,
-    relative, rgb,
+    AnyElement, ClickEvent, Context, Div, Entity, IntoElement, PathBuilder, ScrollHandle, Window, canvas, div, point,
+    prelude::*, px, relative, rgb,
 };
 
 use super::{
@@ -15,7 +15,7 @@ use crate::{
     damage_profiles::UNIFORM,
     layout::Shared,
     theme,
-    ui::{Entry, Reach, action, texture, tip, u},
+    ui::{Entry, Reach, action, scrollbar, texture, tip, u},
 };
 
 pub const WIDTH: f32 = 280.0;
@@ -39,6 +39,7 @@ pub struct Statistics {
     /// Of `REPAIRS`.
     repair: usize,
     profile: Entity<Picker>,
+    scroll: ScrollHandle,
 }
 
 struct Section {
@@ -120,7 +121,7 @@ impl Statistics {
         cx.observe(&shared.session, |_, _, cx| cx.notify()).detach();
         cx.observe(&shared.prices, |_, _, cx| cx.notify()).detach();
         let profile = cx.new(|_| Picker::new(shared.clone()));
-        Self { shared, closed: HashSet::new(), repair: PASSIVE_RECHARGE, profile }
+        Self { shared, closed: HashSet::new(), repair: PASSIVE_RECHARGE, profile, scroll: ScrollHandle::new() }
     }
 
     fn capacitor(&self, values: &Values) -> Section {
@@ -210,7 +211,8 @@ impl Statistics {
             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| this.pick_repair(event, cx)))
             .child(div().absolute().left_0().top(u(-4.0)).child(texture("shared/triangleup", 8.0)))
             .child(stat(icon, label, recharge));
-        let row = || div().flex().items_center().gap(u(6.0)).h(u(32.0)).pr(u(8.0));
+        // Clear of the scrollbar.
+        let row = || div().flex().items_center().gap(u(6.0)).h(u(32.0)).pr(u(10.0));
         let layer = |stat: Div, prefix: &str| {
             row().child(stat.flex_1().min_w_0()).children(DAMAGE_TYPES.iter().zip(theme::DAMAGE).map(
                 |(damage, colour)| {
@@ -433,7 +435,7 @@ impl Statistics {
 }
 
 impl Render for Statistics {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.shared.session.read(cx);
         let before = session.simulation().filter(|_| session.is_preview());
         let values = Values { shown: session.shown(), before };
@@ -451,10 +453,13 @@ impl Render for Statistics {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .gap(u(4.0))
             .children(sections.into_iter().map(|section| self.section(section, cx)));
+        let bar = scrollbar(&self.scroll, f32::from(window.rem_size()));
+        let sections = div().relative().flex_1().min_h_0().flex().flex_col().child(sections).child(bar);
         let price = price(self.shared.prices.read(cx).fit(), session.game());
         div().size_full().flex().flex_col().child(sections).child(price)
     }
