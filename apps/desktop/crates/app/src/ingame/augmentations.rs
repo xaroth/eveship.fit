@@ -28,6 +28,8 @@ const FIRST: f32 = 96.0;
 const STEP: f32 = 6.0;
 const SIZE: f32 = 32.0;
 const ACTION_SIZE: f32 = 13.0;
+/// Around an action, which its disc and hit area have more.
+const ACTION_PADDING: f32 = 2.0;
 /// The market group of boosters.
 const BOOSTERS: i32 = 977;
 
@@ -58,6 +60,8 @@ struct Target {
 enum Action {
     Unfit,
     Info,
+    /// Between a slot and its actions, which only keeps them there.
+    Bridge,
 }
 
 const ACTIONS: [(Action, &str); 2] = [(Action::Unfit, "icons/38_16_200"), (Action::Info, "icons/38_16_208")];
@@ -90,7 +94,7 @@ fn at(kind: Kind, position: f32, radius: f32) -> (f32, f32) {
 
 /// How far from the middle an action is.
 fn action_radius(index: usize) -> f32 {
-    RADIUS - 20.0 - ACTION_SIZE / 2.0 - index as f32 * (ACTION_SIZE + 2.0)
+    RADIUS - 22.0 - ACTION_SIZE / 2.0 - index as f32 * (ACTION_SIZE + 2.0)
 }
 
 fn places(simulation: &Simulation) -> Vec<Place> {
@@ -132,29 +136,39 @@ impl Augmentations {
         let (x, y) = cx.global::<Arrangement>().locate(position);
         let (x, y) = (x - middle().0, y - middle().1);
         let (angle, radius) = (x.atan2(-y).to_degrees(), x.hypot(y));
-        let outside = RADIUS + SIZE / 2.0;
-        self.places(cx).into_iter().find_map(|place| {
+        let places = self.places(cx);
+        let target = |place: &Place, action| (Target { kind: place.kind, position: place.position, action }, *place);
+        let slot = places.iter().find(|place| {
             let away = (angle - place.kind.angle(place.position as f32)).abs();
-            if away > STEP / 2.0 || radius > outside {
-                return None;
+            away <= STEP / 2.0 && (radius - RADIUS).abs() <= SIZE / 2.0
+        });
+        // The actions are only there for the slot the pointer is on already, and go over its neighbours.
+        let hovered = self.hovered.and_then(|hovered| {
+            let same = |place: &&Place| (place.kind, place.position) == (hovered.kind, hovered.position);
+            places.iter().find(same).filter(|place| place.type_id.is_some())
+        });
+        if let Some(place) = hovered {
+            let (sin, cos) = place.kind.angle(place.position as f32).to_radians().sin_cos();
+            // From the middle of the slot to that of the wheel, and to the side.
+            let (inward, across) = (RADIUS - (x * sin - y * cos), x * cos + y * sin);
+            let reach = ACTION_SIZE / 2.0 + ACTION_PADDING;
+            for (index, (action, _)) in ACTIONS.into_iter().enumerate() {
+                if across.hypot(inward - (RADIUS - action_radius(index))) <= reach {
+                    return Some(target(place, Some(action)));
+                }
             }
-            let actions = if place.type_id.is_some() { ACTIONS.len() } else { 0 };
-            let action = (0..actions).find(|&index| (radius - action_radius(index)).abs() < ACTION_SIZE / 2.0 + 1.0);
-            if action.is_none() && radius < RADIUS - SIZE / 2.0 - if actions > 0 { 5.0 } else { 0.0 } {
-                return None;
+            let innermost = RADIUS - action_radius(ACTIONS.len() - 1) + reach;
+            let is_own = slot.is_some_and(|slot| (slot.kind, slot.position) == (place.kind, place.position));
+            if !is_own && across.abs() <= SIZE / 2.0 && (0.0..=innermost).contains(&inward) {
+                return Some(target(place, Some(Action::Bridge)));
             }
-            let action = action.map(|index| ACTIONS[index].0);
-            Some((Target { kind: place.kind, position: place.position, action }, place))
-        })
+        }
+        slot.map(|place| target(place, None))
     }
 
     fn hover(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         self.keyed = false;
-        // The actions are only there for the slot the pointer comes from.
-        let target = self.hit(event.position, cx).map(|(target, _)| target).filter(|target| {
-            let same = |before: Target| (before.kind, before.position) == (target.kind, target.position);
-            target.action.is_none() || self.hovered.is_some_and(same)
-        });
+        let target = self.hit(event.position, cx).map(|(target, _)| target);
         if target != self.hovered {
             self.hovered = target;
             cx.notify();
@@ -319,8 +333,9 @@ impl Augmentations {
             for (index, (action, name)) in ACTIONS.into_iter().enumerate() {
                 let at = at(place.kind, place.position as f32, action_radius(index));
                 let opacity = if target.action == Some(action) { 1.0 } else { 0.6 };
-                let action = centred(at, ACTION_SIZE).opacity(opacity).child(texture(name, ACTION_SIZE));
-                parts.push(action.into_any_element());
+                let sign = div().opacity(opacity).child(texture(name, ACTION_SIZE));
+                let disc = centred(at, ACTION_SIZE + 2.0 * ACTION_PADDING).rounded_full().bg(rgb(theme::AUGMENTATION));
+                parts.push(disc.child(sign).into_any_element());
             }
         }
         parts
@@ -337,6 +352,7 @@ impl Augmentations {
             _ => String::new(),
         };
         let content = match (target.action, place.type_id) {
+            (Some(Action::Bridge), _) => return None,
             (Some(Action::Unfit), _) => div().child("Unfit"),
             (Some(Action::Info), _) => div().child("Show Info"),
             (None, Some(type_id)) => type_tooltip(session.game()?, type_id).child(format!("{name}{number}")),

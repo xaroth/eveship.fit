@@ -1,4 +1,4 @@
-//! The estimated price below the statistics, which lists what it adds up while the pointer is on it.
+//! The estimated price below the statistics, which lists what it adds up while the pointer is on it or its list.
 
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use online::{Change, FitPrice, PriceItem};
 
 use crate::{
     theme,
-    ui::{texture, tip_wide, type_icon, u},
+    ui::{texture, tip_list, type_icon, u},
 };
 
 pub fn price(price: Option<&FitPrice>, game: Option<&Arc<Game>>) -> impl IntoElement + use<> {
@@ -24,7 +24,7 @@ pub fn price(price: Option<&FitPrice>, game: Option<&Arc<Game>>) -> impl IntoEle
             })
             .child(millions(value))
             .child(texture("eveicon/system_icons/market_details_16px", 16.0));
-        tip_wide("price", move |_, _| list(value, &items, &game), amount)
+        tip_list("price", move |_, _| list(value, &items, &game), amount)
     });
     div().flex_none().flex().justify_end().items_center().h(u(20.0)).mt(u(4.0)).mr(u(13.0)).mb(u(9.0)).children(shown)
 }

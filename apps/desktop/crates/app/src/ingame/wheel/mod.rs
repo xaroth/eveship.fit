@@ -216,6 +216,7 @@ impl Wheel {
 
     fn act(&mut self, target: Target, back: bool, cx: &mut Context<Self>) {
         match target {
+            Target::Bridge(_) => {}
             Target::Slot(slot) => slot::press(&self.shared.session, slot, back, cx),
             Target::Action(slot, action) => match action {
                 Action::RemoveCharge => self.edit(|current| current.without_charge(slot), cx),
@@ -238,7 +239,7 @@ impl Wheel {
             })
         };
         let entries = match self.target(event.position, cx) {
-            Some(Target::Slot(slot) | Target::Action(slot, _)) => {
+            Some(Target::Slot(slot) | Target::Action(slot, _) | Target::Bridge(slot)) => {
                 slot::menu(&self.shared.session, current, slot, self.place(current, Target::Slot(slot)))
             }
             None if self.over_hull(event.position) => vec![
@@ -447,6 +448,7 @@ impl Wheel {
         let current = session.simulation()?;
         let name = |type_id: i32| SharedString::from(current.game().type_name(type_id).unwrap_or("Unknown").to_owned());
         let content = match target {
+            Target::Bridge(_) => return None,
             Target::Slot(slot) => slot::tooltip(current, slot)?,
             Target::Action(slot, action) => {
                 let content = current.content(slot)?;

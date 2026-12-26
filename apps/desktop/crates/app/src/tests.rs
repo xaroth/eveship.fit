@@ -219,6 +219,18 @@ impl Driver {
         self.move_to(to, true);
     }
 
+    /// Moves along a path in small steps, without a button held.
+    fn glide(&mut self, path: &[Point<Pixels>]) {
+        self.move_to(path[0], false);
+        for leg in path.windows(2) {
+            for step in 1..=8 {
+                self.move_to(leg[0] + (leg[1] - leg[0]) * (step as f32 / 8.0), false);
+            }
+        }
+        // For the buttons to be drawn.
+        self.settle();
+    }
+
     fn drop(&mut self, at: Point<Pixels>) {
         self.release(at, MouseButton::Left, Modifiers::default(), 1);
     }
@@ -1234,7 +1246,14 @@ fn opens_the_fit_on_the_website() {
     driver.paste(RIFTER);
     driver.settle();
     driver.click(button, Modifiers::default());
-    driver.screenshot("website-button");
+    let shot = driver.screenshot("website-button");
+    // The copy and website buttons, and how bright the lightest of their icons is.
+    let buttons = image::imageops::crop_imm(&shot, 392, 1298, 160, 66).to_image();
+    enlarged("fix-7-2x", &buttons, 6);
+    let halved = image::imageops::resize(&buttons, 80, 33, image::imageops::FilterType::Triangle);
+    enlarged("fix-7-1x", &halved, 12);
+    let icon = image::imageops::crop_imm(&buttons, 116, 16, 32, 32).to_image();
+    assert!(icon.pixels().filter(|pixel| pixel[0] > 200).count() > 80, "the globe is hard to see");
     let (shared, _) = driver.parts();
     let link = driver.cx.update(|cx| {
         let session = shared.session.read(cx);
@@ -1242,4 +1261,292 @@ fn opens_the_fit_on_the_website() {
     });
     assert!(link.starts_with("https://eveship.fit/?fit=esf1:"));
     assert_eq!(*clients.browsed.lock().unwrap(), [link]);
+}
+
+#[test]
+fn draws_the_capacitor_ring() {
+    let mut driver = Driver::start("capacitor");
+    driver.settle();
+    driver.paste("[Vexor, Test]\n\n10MN Afterburner II\nLarge Shield Extender II");
+    driver.settle();
+    let ring = image::imageops::crop_imm(&driver.screenshot("fix-1-app"), 2208, 94, 60, 60).to_image();
+    enlarged("fix-1-ring", &ring, 8);
+    // The cells are small and separate, so most of the ring shows what is behind it.
+    let behind = *ring.get_pixel(0, 0);
+    let drawn = ring.pixels().filter(|pixel| pixel.0[0].abs_diff(behind.0[0]) > 90).count();
+    assert!((300..1300).contains(&drawn), "{drawn} pixels of the ring are lit");
+}
+
+/// Saves a part of a screenshot large enough to look at.
+fn enlarged(name: &str, part: &image::RgbaImage, times: u32) {
+    if let Ok(dir) = std::env::var("SCREENSHOTS") {
+        let (width, height) = part.dimensions();
+        let large = image::imageops::resize(part, width * times, height * times, image::imageops::FilterType::Nearest);
+        large.save(Path::new(&dir).join(format!("{name}.png"))).unwrap();
+    }
+}
+
+#[test]
+fn keeps_the_buttons_of_a_slot_on_the_way_to_them() {
+    let mut driver = Driver::start("slot-buttons");
+    driver.settle();
+    let none = Modifiers::default();
+    let fit = "[Vexor, Test]\n\n\n200mm AutoCannon II, Republic Fleet EMP S\n\nHigh-grade Snake Alpha\nStandard Blue Pill Booster";
+    let gun = Slot::High(0);
+    let (shared, _) = driver.parts();
+    let charge =
+        |driver: &mut Driver| driver.cx.update(|cx| shared.session.read(cx).simulation().unwrap().content(gun)?.charge);
+
+    // In EVE's pixels from the middle of the wheel: along the radius of the gun, and to its side.
+    let beside = |radius: f32, across: f32| {
+        let (sin, cos) = (-35.1f32).to_radians().sin_cos();
+        (radius * sin + across * cos, -radius * cos + across * sin)
+    };
+    // The charge's two, then unfit, show info and power, inward from the slot; the module's icon is between.
+    for place in [0, 1, 3, 4, 5] {
+        for across in [0.0, 16.0, -16.0] {
+            driver.paste(fit);
+            driver.settle();
+            let before = driver.state(gun);
+            let radius = 205.5 - place as f32 * 16.5;
+            let (x, y) = beside(radius, 0.0);
+            let button = driver.on_wheel((x - 7.8, y));
+            let path = [beside(238.0, 0.0), beside(206.0, across), beside(radius, across)];
+            let mut path: Vec<_> = path.into_iter().map(|at| driver.on_wheel(at)).collect();
+            path.push(button);
+            driver.glide(&path);
+            if place == 5 && across == 16.0 {
+                driver.screenshot("fix-2-wheel");
+            }
+            driver.click(button, none);
+            match place {
+                0 => assert_eq!(charge(&mut driver), None, "{across}"),
+                1 | 4 => assert!(informing(&mut driver).is_some(), "button {place}, {across} aside"),
+                3 => assert_eq!(driver.type_in(gun), None, "{across}"),
+                _ => assert_ne!(driver.state(gun), before, "{across}"),
+            }
+            driver.key("escape");
+        }
+    }
+
+    // The first implant and booster, on their tracks; the angle of each, and the buttons inward from it.
+    for (angle, slot) in [(-96.0f32, Slot::Implant(1)), (96.0, Slot::Booster(1))] {
+        for (inward, unfits) in [(28.5, true), (43.5, false)] {
+            for across in [0.0, 14.0, -14.0] {
+                driver.paste(fit);
+                driver.settle();
+                let beside = |driver: &mut Driver, inward: f32, across: f32| {
+                    let ((sin, cos), radius) = (angle.to_radians().sin_cos(), 319.0 - inward);
+                    driver.in_centre((346.0 + radius * sin + across * cos, 315.0 - radius * cos + across * sin))
+                };
+                // At the edge of the disc of the button.
+                let button = beside(&mut driver, inward, 8.0);
+                let path = [
+                    beside(&mut driver, 0.0, 0.0),
+                    beside(&mut driver, 17.0, across),
+                    beside(&mut driver, inward, across),
+                    button,
+                ];
+                driver.glide(&path);
+                if !unfits && across == 14.0 {
+                    driver.screenshot(&format!("fix-2-augmentation{angle}"));
+                }
+                driver.click(button, none);
+                if unfits {
+                    assert_eq!(driver.type_in(slot), None, "{slot:?} {across}");
+                } else {
+                    assert!(informing(&mut driver).is_some(), "{slot:?} {across}");
+                }
+                driver.key("escape");
+            }
+        }
+    }
+
+    // The buttons of a service module stack up from its slot.
+    for button in 0..3 {
+        driver.paste("[Astrahus, Test]\nStandup Cloning Center I");
+        driver.settle();
+        let service = Slot::Service(0);
+        let before = driver.state(service);
+        let edge = point(px(586.0 - 7.5), px(603.25 - button as f32 * 15.5));
+        driver.glide(&[point(px(586.0), px(634.0)), edge]);
+        if button == 2 {
+            driver.screenshot("fix-2-service");
+        }
+        driver.click(edge, none);
+        match button {
+            0 => assert_eq!(driver.type_in(service), None),
+            1 => assert!(informing(&mut driver).is_some()),
+            _ => assert_ne!(driver.state(service), before),
+        }
+        driver.key("escape");
+    }
+}
+
+#[test]
+fn scrolls_the_price_list() {
+    let market = Some(Arc::new(HashMap::new()));
+    let clients = Arc::new(Fake { market, zkillboard: Some(1_000_000.0), ..Fake::default() });
+    let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/eve-data");
+    let mut driver = Driver::open("price-list", cache, clients, (1380.0, 500.0));
+    driver.settle();
+    let cargo = [34, 35, 36, 37, 38, 39, 40, 11399, 16272, 16273, 16274, 16275, 17887, 17888, 17889, 44, 2396, 2393];
+    let (shared, _) = driver.parts();
+    let names: Vec<String> = driver.cx.update(|cx| {
+        let game = shared.session.read(cx).game().unwrap();
+        cargo.iter().map(|&id| format!("{} x1", game.type_name(id).unwrap())).collect()
+    });
+    driver.paste(&format!("[Vexor, Test]\n\n\n\n\n\n\n{}", names.join("\n")));
+    driver.settle();
+    // Over the price, at the bottom right.
+    let price = point(px(1340.0), px(500.0 - 34.0));
+    driver.move_to(price, false);
+    let top = driver.screenshot("fix-4-list");
+    // Into the list, in steps.
+    let inside = point(px(1300.0), px(250.0));
+    for step in 1..=20 {
+        driver.move_to(price + (inside - price) * (step as f32 / 20.0), false);
+    }
+    assert!(driver.screenshot("fix-4-inside") == top, "the list closed on the way into it");
+    driver.scroll(inside, -2000.0);
+    let scrolled = driver.screenshot("fix-4-scrolled");
+    assert!(scrolled != top, "the list did not scroll");
+    // And back up by the scrollbar.
+    let thumb = point(px(1352.5), px(250.0));
+    driver.drag(thumb, thumb - point(px(0.0), px(200.0)));
+    driver.drop(thumb - point(px(0.0), px(200.0)));
+    driver.move_to(inside, false);
+    assert!(driver.screenshot("fix-4-dragged") != scrolled, "the scrollbar does not scroll");
+    driver.move_to(point(px(700.0), px(250.0)), false);
+    let closed = driver.screenshot("fix-4-closed");
+    driver.move_to(inside, false);
+    assert!(driver.screenshot("fix-4-closed") == closed, "the list opened without its price");
+}
+
+/// The type of the charge in a slot, of the fit and of what is shown, which has the preview.
+fn charges(driver: &mut Driver, slot: Slot) -> (Option<i32>, Option<i32>) {
+    let (shared, _) = driver.parts();
+    driver.cx.update(|cx| {
+        let session = shared.session.read(cx);
+        let charge = |simulation: &fitting::Simulation| simulation.content(slot)?.charge;
+        (session.simulation().and_then(charge), session.shown().and_then(charge))
+    })
+}
+
+#[test]
+fn loads_charges_by_dragging_them_onto_modules() {
+    let mut driver = Driver::start("charges");
+    driver.settle();
+    for loaded in [["", ""], [", Cap Booster 800", ", Republic Fleet EMP S"]] {
+        let fit = format!(
+            "[Vexor, Test]\n\nMedium Capacitor Booster II{}\n\n200mm AutoCannon II{}\n\n\n\nFusion S x100\nCap Booster 400 x10",
+            loaded[0], loaded[1]
+        );
+        let targets = [
+            ("Cap Booster 400", 11287, Slot::Medium(0), (192.5, -139.9)),
+            ("Fusion S", 183, Slot::High(0), (-136.9, -194.7)),
+        ];
+        for (row, (name, charge, slot, at)) in targets.into_iter().enumerate() {
+            for from_cargo in [true, false] {
+                for onto_hull in [false, true] {
+                    driver.paste(&fit);
+                    driver.settle();
+                    if from_cargo {
+                        let cargo = point(px(436.0), px(624.0));
+                        driver.click(cargo, Modifiers::default());
+                    } else {
+                        driver.show(Listing::Charges);
+                        driver.search(&name.to_lowercase());
+                    }
+                    driver.settle();
+                    let from = if from_cargo {
+                        point(px(512.0), px(503.0 + 32.0 * row as f32))
+                    } else {
+                        driver.in_browser(FIRST_ROW)
+                    };
+                    let to = driver.on_wheel(if onto_hull { (40.0, -60.0) } else { at });
+                    let case = format!("{name}, cargo {from_cargo}, hull {onto_hull}, loaded {loaded:?}");
+                    let before = charges(&mut driver, slot).0;
+                    driver.drag(from, to);
+                    driver.settle();
+                    assert_eq!(charges(&mut driver, slot), (before, Some(charge)), "preview of {case}");
+                    driver.drop(to);
+                    driver.settle();
+                    assert_eq!(charges(&mut driver, slot).0, Some(charge), "{case}");
+                    if from_cargo {
+                        let cargo = point(px(436.0), px(624.0));
+                        driver.click(cargo, Modifiers::default());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn keeps_offense_in_two_columns() {
+    let mut driver = Driver::start("offense");
+    driver.settle();
+    let guns = "200mm AutoCannon II, Republic Fleet EMP S\n";
+    for (name, fit) in [
+        ("fix-5-none", "[Rifter, Test]".to_owned()),
+        ("fix-5-guns", format!("[Rifter, Test]\n\n\n\n{}", guns.repeat(3))),
+        (
+            "fix-5-long",
+            format!("[Rifter, Test]\n\n\n\n{}", "1400mm Howitzer Artillery II, Republic Fleet EMP L\n".repeat(8)),
+        ),
+    ] {
+        driver.paste(&fit);
+        driver.settle();
+        let shot = driver.screenshot("fix-5-app");
+        let part = image::imageops::crop_imm(&shot, 2180, 200, 580, 140).to_image();
+        enlarged(name, &part, 2);
+        if name == "fix-5-none" {
+            // The icon of the alpha strike, at the start of the second column.
+            let icon = image::imageops::crop_imm(&shot, 2485, 255, 30, 30).to_image();
+            assert!(icon.pixels().any(|pixel| pixel[0] > 150), "the columns are not equal");
+        }
+    }
+}
+
+#[test]
+fn switches_between_picture_and_hologram_without_a_jump() {
+    let mut driver = Driver::start("switches");
+    driver.settle();
+    driver.paste(RIFTER);
+    driver.settle();
+    // The middle of the wheel, clear of the slots and of the switch.
+    let (from, to) = (driver.on_wheel((-130.0, -130.0)), driver.on_wheel((130.0, 130.0)));
+    let hull = |driver: &mut Driver, name: &str| {
+        driver.settle();
+        let shot = driver.screenshot("fix-6-app");
+        let at = |pixel: Pixels| (f32::from(pixel) * 2.0) as u32;
+        let (width, height) = (at(to.x - from.x), at(to.y - from.y));
+        let part = image::imageops::crop_imm(&shot, at(from.x), at(from.y), width, height).to_image();
+        enlarged(name, &part, 1);
+        part
+    };
+    // How much two of them differ, on average per channel.
+    let apart = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        let total: u64 = a.iter().zip(b.iter()).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        total as f32 / a.len() as f32
+    };
+
+    let (start, end) = (driver.on_wheel((0.0, 0.0)), driver.on_wheel((100.0, 30.0)));
+    driver.drag(start, end);
+    driver.drop(end);
+    driver.scroll(end, 200.0);
+    let rotated = hull(&mut driver, "fix-6-rotated");
+
+    let picture = driver.on_wheel((-16.0, 180.0));
+    driver.click(picture, Modifiers::default());
+    let picture = hull(&mut driver, "fix-6-picture");
+
+    let hologram = driver.on_wheel((16.0, 180.0));
+    driver.click(hologram, Modifiers::default());
+    let hologram = hull(&mut driver, "fix-6-hologram");
+
+    let (kept, jumped) = (apart(&picture, &hologram), apart(&picture, &rotated));
+    // The picture is scaled down, and so softer.
+    assert!(kept < 6.0 && kept * 4.0 < jumped, "the hull jumps: {kept}, {jumped}");
 }

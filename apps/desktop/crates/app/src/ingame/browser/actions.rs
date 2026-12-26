@@ -4,7 +4,8 @@ use super::Browser;
 use crate::{
     import::Import,
     ingame::save,
-    ui::{action, frame, texture, tip, u},
+    textures::{Paint, Source},
+    ui::{action, frame, icon, texture, tip, u},
 };
 
 impl Browser {
@@ -30,7 +31,9 @@ impl Browser {
                 this.shared.overlays.update(cx, |overlays, cx| overlays.open_menu(event.position(), entries, cx));
             }))
         });
-        let image = div().when(!has_fit, |image| image.opacity(0.5)).child(texture("windowicons/browser", 16.0));
+        // A grey window icon with a wide margin: tinted as light as the copy icon, and larger to match its size.
+        let globe = icon(Source::Ui("windowicons/browser"), 20.0, Paint::Tint(0x00ff_ffff));
+        let image = div().when(!has_fit, |image| image.opacity(0.5)).child(globe);
         let website = frame("website", has_fit).w(u(32.0)).child(image).when(has_fit, |button| {
             button.on_click(cx.listener(|this, _, _, cx| {
                 let session = this.shared.session.read(cx);

@@ -20,7 +20,7 @@ pub use focus::{Reach, keys_within, outline, steps_back};
 pub use icon::{icon, texture, type_icon};
 pub use overlays::{Entry, Overlays};
 pub use scale::{set_scales, sized, window_sized};
-pub use tip::{bubble, tip, tip_wide, tip_with};
+pub use tip::{bubble, tip, tip_list, tip_with};
 
 /// EVE's pixels, which are as large as the window makes them.
 pub fn u(units: f32) -> Rems {

@@ -110,7 +110,8 @@ impl Hull {
     }
 
     fn receive(&mut self, shot: Shot, frame: Result<Frame>, cx: &mut Context<Self>) {
-        if Some(shot.ship) != self.ship {
+        // A frame on its way while the picture took over is of the old pose.
+        if Some(shot.ship) != self.ship || (!self.rotates && frame.is_ok()) {
             return;
         }
         match frame {
@@ -145,7 +146,13 @@ impl Hull {
 
     pub fn set_rotates(&mut self, rotates: bool, cx: &mut Context<Self>) {
         self.rotates = rotates;
+        // From rest, which the picture is of, so that 3D starts as the website's does.
+        self.camera = Camera::default();
+        self.moved = None;
         self.requested = None;
+        if let Some(frame) = self.frame.take() {
+            cx.drop_image(frame, None);
+        }
         cx.notify();
     }
 

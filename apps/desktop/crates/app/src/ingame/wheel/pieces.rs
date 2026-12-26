@@ -106,13 +106,15 @@ pub enum Target {
     Slot(Slot),
     /// One of the buttons of a slot.
     Action(Slot, Action),
+    /// Between a slot and its buttons, which only keeps them there.
+    Bridge(Slot),
     Mode(i32),
 }
 
 impl Target {
     fn slot(self) -> Option<Slot> {
         match self {
-            Self::Slot(slot) | Self::Action(slot, _) => Some(slot),
+            Self::Slot(slot) | Self::Action(slot, _) | Self::Bridge(slot) => Some(slot),
             Self::Mode(_) => None,
         }
     }
@@ -212,6 +214,15 @@ pub fn targets(simulation: &Simulation) -> Vec<(Target, (f32, f32), f32)> {
     targets
 }
 
+/// Whether a place is between a slot and its innermost button; as wide as the inner edge of the slot.
+fn is_on_bridge(rack: Rack, index: u8, content: &SlotContent, (x, y): (f32, f32)) -> bool {
+    let (sin, cos) = slot_angle(rack, index).to_radians().sin_cos();
+    let (across, out) = (x * cos + y * sin, x * sin - y * cos);
+    let last = actions(rack, content).count() - 1;
+    let innermost = ACTION_RADIUS - last as f32 * ACTION_SIZE - ACTION_SIZE / 2.0;
+    across.abs() <= SLOT_SIZE * (0.797 - 0.203) / 2.0 && (innermost..=SLOT_RADIUS).contains(&out)
+}
+
 /// What is at a place in EVE's pixels from the middle of the wheel. The buttons are only there for the slot the
 /// pointer is on already.
 pub fn hit(simulation: &Simulation, before: Option<Target>, (x, y): (f32, f32)) -> Option<Target> {
@@ -223,6 +234,10 @@ pub fn hit(simulation: &Simulation, before: Option<Target>, (x, y): (f32, f32)) 
             if (x - action_x).abs().max((y - action_y).abs()) <= ACTION_SIZE / 2.0 {
                 return Some(Target::Action(slot, action));
             }
+        }
+        // Over the slots next to it, but under itself.
+        if slot_at(simulation, (x, y)) != Some(slot) && is_on_bridge(rack, index, &content, (x, y)) {
+            return Some(Target::Bridge(slot));
         }
     }
     for (mode, angle) in modes(simulation).zip(MODE_ANGLES) {
@@ -251,12 +266,25 @@ pub fn slot_at(simulation: &Simulation, (x, y): (f32, f32)) -> Option<Slot> {
         .map(|(rack, index)| rack.slot(index))
 }
 
-/// Where the tooltip of a target goes: below it in the upper half of the wheel, and else above it.
+/// Where the tooltip of a target goes, and whether it is below that place. That of a slot stays clear of its buttons:
+/// past the innermost at the top and bottom of the wheel, and away from the middle at the sides.
 pub fn tooltip_place(simulation: &Simulation, target: Target) -> ((f32, f32), bool) {
     let ((x, y), half) = match target {
-        Target::Slot(slot) => {
+        Target::Slot(slot) | Target::Bridge(slot) => {
             let (rack, index) = Rack::of(slot).unwrap_or((Rack::High, 0));
-            (polar(slot_angle(rack, index), SLOT_RADIUS), SLOT_SIZE / 2.0)
+            let (x, y) = polar(slot_angle(rack, index), SLOT_RADIUS);
+            if x.abs() >= y.abs() {
+                let below = y > 0.0;
+                return ((x, y + if below { SLOT_SIZE / 2.0 } else { -SLOT_SIZE / 2.0 }), below);
+            }
+            let below = y < 0.0;
+            let last =
+                simulation.content(slot).and_then(|content| actions(rack, &content).map(|(place, _)| place).max());
+            let ((x, y), half) = match last {
+                Some(place) => (action_place(rack, index, place), ACTION_SIZE / 2.0),
+                None => ((x, y), SLOT_SIZE / 2.0),
+            };
+            return ((x, y + if below { half } else { -half }), below);
         }
         Target::Action(slot, action) => {
             let (rack, index) = Rack::of(slot).unwrap_or((Rack::High, 0));
@@ -270,8 +298,7 @@ pub fn tooltip_place(simulation: &Simulation, target: Target) -> ((f32, f32), bo
             (polar(MODE_ANGLES[index], MODE_RADIUS), MODE_SIZE / 2.0)
         }
     };
-    let below = matches!(target, Target::Slot(_)) && y < 0.0;
-    ((x, if below { y + half } else { y - half }), below)
+    ((x, y - half), false)
 }
 
 /// Of the first slot, and how far it is to the next, in degrees.

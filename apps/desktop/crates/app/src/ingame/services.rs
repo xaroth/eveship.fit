@@ -1,7 +1,7 @@
 use fitting::{Rack, Simulation, Slot, State, Subject};
 use gpui::{
-    ClickEvent, Context, DragMoveEvent, FocusHandle, IntoElement, MouseButton, MouseDownEvent, SharedString, Window,
-    div, prelude::*,
+    AnyElement, ClickEvent, Context, DragMoveEvent, FocusHandle, IntoElement, MouseButton, MouseDownEvent, Window, div,
+    prelude::*,
 };
 
 use super::{
@@ -25,12 +25,25 @@ pub struct Services {
     shared: Shared,
     /// The slot that what the pointer carries would go in, and whether as a copy.
     over: Option<(Slot, bool)>,
+    /// The slots and the columns of actions the pointer is on, and the slot whose actions show.
+    hovered: Option<u8>,
+    on_actions: Option<u8>,
+    open: Option<u8>,
 }
 
 impl Services {
     pub fn new(shared: Shared, cx: &mut Context<Self>) -> Self {
         cx.observe(&shared.session, |_, _, cx| cx.notify()).detach();
-        Self { shared, over: None }
+        Self { shared, over: None, hovered: None, on_actions: None, open: None }
+    }
+
+    /// As CSS has it, the actions stay while the pointer is on them, which GPUI's groups do not do outside their slot.
+    fn point_at(on: &mut Option<u8>, index: u8, over: bool) {
+        if over {
+            *on = Some(index);
+        } else if *on == Some(index) {
+            *on = None;
+        }
     }
 
     fn drag_over(&mut self, event: &DragMoveEvent<Dragged>, cx: &mut Context<Self>) {
@@ -46,7 +59,7 @@ impl Services {
         }
     }
 
-    fn slot(&self, shown: &Simulation, index: u8, keys: &(FocusHandle, bool), cx: &Context<Self>) -> gpui::Div {
+    fn slot(&self, shown: &Simulation, index: u8, keys: &(FocusHandle, bool), cx: &Context<Self>) -> AnyElement {
         let (focus, focused) = (&keys.0, keys.1);
         let place = Place::default();
         let session = self.shared.session.read(cx);
@@ -111,9 +124,14 @@ impl Services {
                     }))
             });
 
-        let group = SharedString::from(format!("service-{index}"));
-        let wrapper = div().relative().group(group.clone()).size(u(SIZE)).track_focus(focus);
-        let Some(content) = content.filter(|_| !is_new) else { return wrapper.child(body) };
+        let wrapper =
+            div().id(("service-slot", usize::from(index))).relative().size(u(SIZE)).track_focus(focus).on_hover(
+                cx.listener(move |this, over: &bool, _, cx| {
+                    Self::point_at(&mut this.hovered, index, *over);
+                    cx.notify();
+                }),
+            );
+        let Some(content) = content.filter(|_| !is_new) else { return wrapper.child(body).into_any_element() };
         let body = body.on_drag(Dragged::Slot(slot, content.type_id), Dragged::image);
         let session = self.shared.session.clone();
         let tooltip = move |_: &mut Window, cx: &mut gpui::App| {
@@ -148,17 +166,22 @@ impl Services {
             })
         };
         let actions = div()
+            .id(("service-actions", usize::from(index)))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                Self::point_at(&mut this.on_actions, index, *over);
+                cx.notify();
+            }))
             .absolute()
             .bottom(u(SIZE))
             .left(u((SIZE - ACTION_SIZE) / 2.0))
             .pb(u(1.0))
             .flex()
             .flex_col_reverse()
-            .when(!focused, |actions| actions.invisible().group_hover(group, |style| style.visible()))
+            .when(!focused && self.open != Some(index), |actions| actions.invisible())
             .child(tip(("unfit-tip", usize::from(index)), unfit.0, unfit.1.on_click(edit(Simulation::without))))
             .child(tip(("info-tip", usize::from(index)), info.0, info.1.on_click(show)))
             .child(tip(("power-tip", usize::from(index)), power.0, power.1.on_click(edit(slot::toggled_power))));
-        wrapper.child(tip_with(("service-tip", usize::from(index)), tooltip, body)).child(actions)
+        wrapper.child(tip_with(("service-tip", usize::from(index)), tooltip, body)).child(actions).into_any_element()
     }
 }
 
@@ -169,6 +192,12 @@ impl Render for Services {
             self.over = None;
             let session = self.shared.session.clone();
             cx.defer(move |cx| session.update(cx, |session, cx| session.clear_preview(cx)));
+        }
+        // Opened by its slot, and kept by its actions.
+        if let Some(index) = self.hovered {
+            self.open = Some(index);
+        } else if self.open != self.on_actions {
+            self.open = None;
         }
         // As the website, the actions show while the keys are on the slot or one of them.
         let keys: Vec<_> =

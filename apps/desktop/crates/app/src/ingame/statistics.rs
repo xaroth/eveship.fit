@@ -4,7 +4,7 @@ use fitting::format::{Rounding, clock, duration, hitpoints, number};
 use fitting::{Simulation, Slot};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, IntoElement, PathBuilder, ScrollHandle, Window, canvas, div, point,
-    prelude::*, px, relative, rgb,
+    prelude::*, relative, rgb,
 };
 
 use super::{
@@ -14,8 +14,9 @@ use super::{
 use crate::{
     damage_profiles::UNIFORM,
     layout::Shared,
+    textures::{CAPACITOR_RING, Paint, Source},
     theme,
-    ui::{Entry, Reach, action, scrollbar, texture, tip, u},
+    ui::{Entry, Reach, action, icon, scrollbar, texture, tip, u},
 };
 
 pub const WIDTH: f32 = 280.0;
@@ -113,7 +114,8 @@ fn stat(icon: &'static str, label: &'static str, value: impl IntoElement) -> Div
 }
 
 fn grid<const N: usize>(stats: [Div; N]) -> AnyElement {
-    div().grid().grid_cols(2).children(stats).into_any_element()
+    // Columns which give way to a long value, as the website's `1fr`.
+    div().grid().grid_cols_min_content(2).children(stats).into_any_element()
 }
 
 impl Statistics {
@@ -183,19 +185,11 @@ impl Statistics {
             .whitespace_nowrap()
             .child(dps("damagePerSecondWithoutReload"))
             .when(!same, |both| both.child(" (").child(dps("damagePerSecondWithReload")).child(")"));
-        let content = div()
-            .flex()
-            .child(stat("classes/fitting/statsicons/turretdps", "Damage per Second (with Reload)", both))
-            .child(stat(
-                "classes/fitting/statsicons/alphastrike",
-                "Alpha Strike",
-                values.nearest("damageAlpha", 0, " HP"),
-            ));
-        Section {
-            title: "Offense",
-            summary: dps("damagePerSecondWithoutReload").into_any_element(),
-            content: content.into_any_element(),
-        }
+        let content = grid([
+            stat("classes/fitting/statsicons/turretdps", "Damage per Second (with Reload)", both),
+            stat("classes/fitting/statsicons/alphastrike", "Alpha Strike", values.nearest("damageAlpha", 0, " HP")),
+        ]);
+        Section { title: "Offense", summary: dps("damagePerSecondWithoutReload").into_any_element(), content }
     }
 
     fn defense(&self, values: &Values, cx: &Context<Self>) -> Section {
@@ -507,34 +501,10 @@ fn caret(open: bool) -> impl IntoElement {
 
 /// EVE's ring of capacitor cells, of which it lights as many as the level the capacitor settles at.
 fn capacitor_ring(capacity: f64, level: f32) -> impl IntoElement {
-    /// How wide the cells of a column are, from the outside in, and how high.
-    const CELLS: [f32; 3] = [8.0, 6.0, 4.0];
-    const HEIGHT: f32 = 4.0;
-    const RADIUS: f32 = 15.0;
-    const GAP: f32 = 0.5;
-
-    let columns = (capacity / 50.0).floor().clamp(0.0, 10.0) as usize;
-    let lit = (level * (columns * CELLS.len()) as f32).floor() as usize;
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let unit = f32::from(window.rem_size());
-            for column in 0..columns {
-                let (sin, cos) = (column as f32 / columns as f32 * std::f32::consts::TAU).sin_cos();
-                let at = |x: f32, y: f32| bounds.center() + point(px(x * cos - y * sin), px(x * sin + y * cos)) * unit;
-                for (cell, width) in CELLS.into_iter().enumerate() {
-                    // They light up from the inside out, starting left of the top and going counter-clockwise.
-                    let order = (columns - 1 - column) * CELLS.len() + (CELLS.len() - 1 - cell);
-                    let colour = if order < lit { theme::capacitor_lit(level) } else { theme::capacitor_empty() };
-                    let top = -RADIUS + cell as f32 * HEIGHT;
-                    let (bottom, half) = (top + HEIGHT - GAP, width / 2.0 - GAP);
-                    fill(&[at(-half, top), at(half, top), at(half, bottom), at(-half, bottom)], colour, window);
-                }
-            }
-        },
-    )
-    .flex_none()
-    .size(u(2.0 * RADIUS))
+    let columns = (capacity / 50.0).floor().clamp(0.0, 10.0) as u8;
+    let lit = (level * f32::from(columns * 3)).floor() as u8;
+    let ring = Source::CapacitorRing { columns, lit, percent: (level * 100.0).round() as u8 };
+    icon(ring, CAPACITOR_RING, Paint::Plain)
 }
 
 pub fn fill(corners: &[gpui::Point<gpui::Pixels>], colour: gpui::Rgba, window: &mut Window) {

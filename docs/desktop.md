@@ -164,7 +164,7 @@ Each one ends in an app that runs.
    profiles.
 4. **Online**: EVE login, skills, in-game fits; prices and killmail links (built).
 5. **Parity and release**: mutations (built, except loading by item link), item info and ship bonuses (built),
-   installers, signing, updates.
+   installers, signing, updates. The macOS bundle and Linux `.desktop` file still need an icon.
 
 Go or no-go after milestone 1. It continues if, on real hardware:
 

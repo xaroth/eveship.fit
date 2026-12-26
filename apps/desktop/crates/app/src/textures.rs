@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use assets::Assets;
 use gpui::{App, Global, RenderImage};
 use image::RgbaImage;
-use image::imageops::{FilterType, resize};
+use image::imageops::{FilterType, resize, sample_bilinear};
+
+use crate::theme;
 
 const FOLDER: &str = "eveicon/system_icons/folder_16px";
 
@@ -22,6 +24,12 @@ pub enum Source {
     MetaGroup(i32),
     Faction(i32),
     Attribute(i32),
+    /// EVE's ring of capacitor cells, with how many are lit, and how full that is in percent.
+    CapacitorRing {
+        columns: u8,
+        lit: u8,
+        percent: u8,
+    },
 }
 
 /// What to do with the colours of an image, as GPUI cannot.
@@ -91,6 +99,10 @@ impl Textures {
     fn shrink(&self, source: Source, pixels: u32) -> RgbaImage {
         let images = &self.assets.images;
         let path = match source {
+            Source::CapacitorRing { columns, lit, percent } => {
+                let cell = self.ui("classes/shipui/capacitorcell");
+                return capacitor_ring(&cell, columns, lit, percent, pixels);
+            }
             Source::Ui(name) => images.ui_texture(name),
             Source::Type(id) | Source::MarkedType(id) => images.type_icon(id),
             Source::MarketGroup(id) => images.market_group_icon(id).or_else(|| images.ui_texture(FOLDER)),
@@ -116,6 +128,53 @@ impl Textures {
             cx.drop_image(icon, None);
         }
     }
+}
+
+/// How wide EVE's ring of capacitor cells is, in its pixels.
+pub const CAPACITOR_RING: f32 = 30.0;
+
+/// The website masks each cell with a texture and turns its column; GPUI can do neither.
+fn capacitor_ring(cell: &RgbaImage, columns: u8, lit: u8, percent: u8, pixels: u32) -> RgbaImage {
+    /// How wide the cells of a column are, from the outside in, and how high.
+    const WIDTHS: [f32; 3] = [8.0, 6.0, 4.0];
+    const HEIGHT: f32 = 4.0;
+    /// Samples along each side of a pixel, as the texture is larger than a cell.
+    const SAMPLES: u32 = 4;
+    let (lit_colour, empty) = (theme::capacitor_lit(f32::from(percent) / 100.0), theme::capacitor_empty());
+    let unit = pixels as f32 / CAPACITOR_RING;
+    let columns: Vec<_> =
+        (0..columns).map(|column| (f32::from(column) / f32::from(columns) * std::f32::consts::TAU).sin_cos()).collect();
+    RgbaImage::from_fn(pixels, pixels, |x, y| {
+        // The colour multiplied by alpha, and alpha.
+        let mut sum = [0.0; 4];
+        for sample_at in 0..SAMPLES * SAMPLES {
+            let offset = |step: u32| (step as f32 + 0.5) / SAMPLES as f32;
+            let x = (x as f32 + offset(sample_at % SAMPLES)) / unit - CAPACITOR_RING / 2.0;
+            let y = (y as f32 + offset(sample_at / SAMPLES)) / unit - CAPACITOR_RING / 2.0;
+            for (column, &(sin, cos)) in columns.iter().enumerate() {
+                let (across, down) = (x * cos + y * sin, y * cos - x * sin + CAPACITOR_RING / 2.0);
+                let index = (down / HEIGHT).floor();
+                let Some(&width) = WIDTHS.get(index as usize).filter(|_| index >= 0.0) else { continue };
+                let (u, v) = (across / width + 0.5, down / HEIGHT - index);
+                if !(0.0..1.0).contains(&u) {
+                    continue;
+                }
+                // They light up from the inside out, starting left of the top and going counter-clockwise.
+                let order = (columns.len() - 1 - column) * WIDTHS.len() + (WIDTHS.len() - 1 - index as usize);
+                let colour = if order < usize::from(lit) { lit_colour } else { empty };
+                let mask = sample_bilinear(cell, u, v).map_or(0, |pixel| pixel.0[3]);
+                let alpha = colour.a * f32::from(mask) / 255.0;
+                for (sum, value) in sum.iter_mut().zip([colour.r, colour.g, colour.b, 1.0]) {
+                    *sum += value * alpha;
+                }
+                break;
+            }
+        }
+        let [red, green, blue, alpha] = sum;
+        let straight = |value: f32| if alpha > 0.0 { (value / alpha * 255.0).round() as u8 } else { 0 };
+        let alpha_of_pixel = (alpha / (SAMPLES * SAMPLES) as f32 * 255.0).round() as u8;
+        image::Rgba([straight(red), straight(green), straight(blue), alpha_of_pixel])
+    })
 }
 
 fn shrunk(image: &RgbaImage, pixels: u32) -> RgbaImage {
