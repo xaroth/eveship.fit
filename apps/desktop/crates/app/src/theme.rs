@@ -15,6 +15,7 @@ pub const MENU: u32 = 0x0a0a0a;
 pub const MENU_HOVER: u32 = 0x292929;
 pub const TAB: u32 = 0x2d2e2f;
 pub const TAB_ACTIVE: u32 = 0x263d47;
+pub const TAB_HOVER: u32 = 0x393b3d;
 pub const INPUT: u32 = 0x0b0c0c;
 pub const INPUT_BORDER: u32 = 0x222324;
 pub const TREE_HEADER: u32 = 0x222324;

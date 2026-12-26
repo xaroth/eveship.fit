@@ -5,9 +5,10 @@ use gpui::{
     anchored, deferred, div, prelude::*, rgb,
 };
 
-use super::{texture, u};
+use super::{icon, u};
 use crate::{
     root::{FocusNext, FocusPrevious},
+    textures::{Paint, Source},
     theme,
 };
 
@@ -17,7 +18,7 @@ pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 pub enum Entry {
     Item {
         label: SharedString,
-        icon: Option<&'static str>,
+        icon: Option<Source>,
         run: Run,
     },
     /// One that cannot be picked now.
@@ -34,9 +35,13 @@ impl Entry {
         Self::Disabled(label.into())
     }
 
-    pub fn icon(mut self, name: &'static str) -> Self {
+    pub fn icon(self, name: &'static str) -> Self {
+        self.source(Source::Ui(name))
+    }
+
+    pub fn source(mut self, source: Source) -> Self {
         if let Self::Item { icon, .. } = &mut self {
-            *icon = Some(name);
+            *icon = Some(source);
         }
         self
     }
@@ -44,6 +49,8 @@ impl Entry {
 
 struct Menu {
     at: Point<Pixels>,
+    /// The corner of it that is there.
+    anchor: Anchor,
     entries: Vec<Entry>,
     /// The entry the pointer or the keys are on.
     active: Option<usize>,
@@ -75,7 +82,16 @@ impl Overlays {
     }
 
     pub fn open_menu(&mut self, at: Point<Pixels>, entries: Vec<Entry>, cx: &mut Context<Self>) {
-        self.menu = Some(Menu { at, entries, active: None });
+        self.open_menu_from(Anchor::TopLeft, at, entries, cx);
+    }
+
+    /// With its top right corner at a point.
+    pub fn open_menu_left_of(&mut self, at: Point<Pixels>, entries: Vec<Entry>, cx: &mut Context<Self>) {
+        self.open_menu_from(Anchor::TopRight, at, entries, cx);
+    }
+
+    fn open_menu_from(&mut self, anchor: Anchor, at: Point<Pixels>, entries: Vec<Entry>, cx: &mut Context<Self>) {
+        self.menu = Some(Menu { at, anchor, entries, active: None });
         self.taking = true;
         cx.notify();
     }
@@ -185,8 +201,8 @@ impl Render for Overlays {
         let this = cx.entity();
         let menu = self.menu.as_ref().map(|menu| {
             let entries = menu.entries.iter().enumerate().map(|(index, entry)| {
-                let (label, icon, run) = match entry {
-                    Entry::Item { label, icon, run } => (label, icon, run),
+                let (label, source, run) = match entry {
+                    Entry::Item { label, icon, run } => (label, *icon, run),
                     Entry::Disabled(label) => {
                         let item = div().py(u(4.0)).pl(u(30.0)).pr(u(16.0)).whitespace_nowrap();
                         return item.text_color(rgb(theme::MUTED)).opacity(0.6).child(label.clone()).into_any_element();
@@ -204,8 +220,10 @@ impl Render for Overlays {
                     .pl(u(8.0))
                     .pr(u(16.0))
                     .whitespace_nowrap()
-                    .child(div().flex_none().size(u(16.0)).children(icon.map(|icon| texture(icon, 16.0))))
-                    .child(label.clone());
+                    .child(
+                        div().flex_none().size(u(16.0)).children(source.map(|source| icon(source, 16.0, Paint::Plain))),
+                    )
+                    .child(div().max_w(u(320.0)).truncate().child(label.clone()));
                 let (this, run) = (this.clone(), run.clone());
                 item.when(menu.active == Some(index), |item| item.bg(rgb(theme::MENU_HOVER)))
                     .on_hover(cx.listener(move |this, over: &bool, _, cx| {
@@ -228,13 +246,15 @@ impl Render for Overlays {
                 .on_action(|_: &FocusPrevious, _, _| {})
                 .occlude()
                 .min_w(u(160.0))
+                .max_h(window.viewport_size().height)
+                .overflow_y_scroll()
                 .py(u(6.0))
                 .border_1()
                 .border_color(rgb(theme::INPUT_BORDER))
                 .bg(rgb(theme::MENU))
                 .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close(window, cx)))
                 .children(entries);
-            deferred(anchored().anchor(Anchor::TopLeft).position(menu.at).snap_to_window().child(list)).with_priority(3)
+            deferred(anchored().anchor(menu.anchor).position(menu.at).snap_to_window().child(list)).with_priority(3)
         });
         let popup = self.popup.clone().map(|(at, popup)| {
             let popup = div()

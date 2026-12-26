@@ -459,14 +459,21 @@ impl Browser {
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(branch.label.clone())))
     }
 
+    /// Opens a fit in the tab that is shown, or in a new one when told `true`.
+    fn opens(&self, fit: Fit) -> impl Fn(bool, &mut App) + Clone + 'static {
+        let session = self.shared.session.clone();
+        move |apart, cx| {
+            let fit = fit.clone();
+            session
+                .update(cx, |session, cx| if apart { session.open_in_new_tab(fit, cx) } else { session.open(fit, cx) });
+        }
+    }
+
     fn hull_row(&self, (hull, fits): (i32, usize), row: &Row, on_button: bool, cx: &Context<Self>) -> Stateful<Div> {
         let session = self.shared.session.read(cx);
         let name = session.game().and_then(|game| game.type_name(hull)).unwrap_or("Unknown").to_owned();
         let saved = session.saved().fits().iter().filter(|fit| fit.ship.type_id == hull).count();
-        let simulate = {
-            let session = self.shared.session.clone();
-            move |cx: &mut App| session.update(cx, |session, cx| session.open(fitting::empty_fit(hull), cx))
-        };
+        let simulate = self.opens(fitting::empty_fit(hull));
         let place = Place::default();
         let menu = {
             let (place, overlays, simulate) = (place.clone(), self.shared.overlays.clone(), simulate.clone());
@@ -476,7 +483,7 @@ impl Browser {
                 let entries = vec![
                     info::entry("Show Info", &session, (hull, Subject::Type), place.get(), Side::Right),
                     Entry::Separator,
-                    Entry::new("Simulate Ship", move |_, cx| simulate(cx)),
+                    Entry::new("Simulate Ship", move |_, cx| simulate(false, cx)),
                 ];
                 overlays.update(cx, |overlays, cx| overlays.open_menu(event.position, entries, cx));
             }
@@ -496,14 +503,16 @@ impl Browser {
             });
             div().flex().line_height(relative(1.2)).children(counts)
         });
+        let (apart, toggle) = (simulate.clone(), self.toggle(Opened::Hull(hull), cx));
+        let middle = in_new_tab(simulate.clone());
         let button = div()
             .id("simulate")
             .opacity(0.9)
             .when(on_button, |button| outline(button).opacity(1.0))
             .hover(|style| style.opacity(1.0))
-            .on_click(move |_, _, cx| {
+            .on_click(move |event, _, cx| {
                 cx.stop_propagation();
-                simulate(cx);
+                simulate(event.modifiers().secondary(cx), cx);
             })
             .child(texture("classes/fitting/iconsimulatortoggle", 22.0));
         div()
@@ -516,7 +525,14 @@ impl Browser {
             .pl(u(8.0))
             .pr(u(6.0))
             .hover(|style| style.bg(rgb(theme::TREE_HOVER)))
-            .on_click(self.toggle(Opened::Hull(hull), cx))
+            .on_click(move |event, window, cx| {
+                if event.modifiers().secondary(cx) {
+                    apart(true, cx);
+                } else {
+                    toggle(event, window, cx);
+                }
+            })
+            .on_aux_click(middle)
             .on_mouse_down(MouseButton::Right, menu)
             .on_drag(Dragged::Hull(hull), Dragged::image)
             .child(chevron(row.open))
@@ -539,16 +555,14 @@ impl Browser {
         let game = self.shared.session.read(cx).game();
         let ship = || game.and_then(|game| game.type_name(hull)).unwrap_or("Unknown").to_owned();
         let name = fit.name.clone().filter(|name| !name.is_empty()).unwrap_or_else(ship);
-        let open = {
-            let (session, fit) = (self.shared.session.clone(), fit.clone());
-            move |cx: &mut App| session.update(cx, |session, cx| session.open(fit.clone(), cx))
-        };
+        let open = self.opens(fit.clone());
+        let middle = in_new_tab(open.clone());
         let menu = {
             let (shared, open, fit) = (self.shared.clone(), open.clone(), fit.clone());
             move |event: &MouseDownEvent, _: &mut Window, cx: &mut App| {
                 let open = open.clone();
                 let (to, deleted) = (shared.clone(), fit.clone());
-                let mut entries = vec![Entry::new("Simulate Fitting", move |_, cx| open(cx)), Entry::Separator];
+                let mut entries = vec![Entry::new("Simulate Fitting", move |_, cx| open(false, cx)), Entry::Separator];
                 entries.extend(save::copy_entries(&shared, &fit));
                 entries.push(Entry::Separator);
                 entries.push(Entry::new("Delete Fitting", move |_, cx| save::delete(&to, deleted.clone(), cx)));
@@ -570,7 +584,8 @@ impl Browser {
         let flyable = icon(Source::Ui("eveicon/system_icons/checkmark_16px"), 12.0, Paint::Tint(theme::FLYABLE));
         leaf()
             .id(("fit", key))
-            .on_click(move |_, _, cx| open(cx))
+            .on_click(move |event, _, cx| open(event.modifiers().secondary(cx), cx))
+            .on_aux_click(middle)
             .on_mouse_down(MouseButton::Right, menu)
             .child(tip(("fit-tip", key), "This computer", tile))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name)))
@@ -634,6 +649,15 @@ impl Browser {
             .children(with_icon.then(|| type_icon(type_id, 20.0)))
             .child(div().flex_1().min_w_0().truncate().child(name))
             .child(tip(("info", key), "Show Info", info))
+    }
+}
+
+/// What a middle click does.
+fn in_new_tab(open: impl Fn(bool, &mut App) + 'static) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |event, _, cx| {
+        if event.is_middle_click() {
+            open(true, cx);
+        }
     }
 }
 

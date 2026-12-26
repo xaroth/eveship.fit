@@ -21,6 +21,7 @@ use super::{
 use crate::{
     layout::Shared,
     root::Close,
+    session::Switched,
     textures::{Paint, Source},
     theme,
     ui::{Place, Reach, dialog::editor_style, icon, measure, outline, texture, tip, tip_with, u},
@@ -43,6 +44,7 @@ pub struct Corners {
 impl Corners {
     pub fn new(shared: Shared, cx: &mut Context<Self>) -> Self {
         cx.observe(&shared.session, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&shared.session, |this, _, Switched, _| (this.renaming, this.copied) = (None, None)).detach();
         let bays = [Slot::Cargo, Slot::DroneBay, Slot::FighterBay];
         let bays = bays.map(|bay| cx.new(|cx| Bay::new(bay, shared.clone(), cx)));
         Self { shared, bays, renaming: None, copied: None }

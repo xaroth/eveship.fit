@@ -30,7 +30,8 @@ use crate::{
     data::Loading,
     layout::Shared,
     placement::{self, Span},
-    session::{Mutate, ShowInfo},
+    session::{Mutate, ShowInfo, Switched},
+    tabs::row,
     theme,
     ui::{Reach, bubble, set_scales, sized, texture, u},
 };
@@ -63,8 +64,8 @@ pub struct Ingame {
     pending: Option<(Panel, Task<()>)>,
 }
 
-/// The smallest window, which has only the centre.
-pub const MIN_SIZE: (f32, f32) = (0.6 * CENTRE.0, 0.6 * CENTRE.1);
+/// The smallest window, which has only the centre, and the tabs above it.
+pub const MIN_SIZE: (f32, f32) = (0.6 * CENTRE.0, 0.6 * (CENTRE.1 + row::HEIGHT));
 
 impl Ingame {
     pub fn new(shared: Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -78,6 +79,11 @@ impl Ingame {
             this.open_info(*asked, window, cx);
         };
         cx.subscribe_in(&shared.session, window, opens).detach();
+        cx.subscribe_in(&shared.session, window, |this, _, Switched, window, cx| {
+            this.close_mutate(window, cx);
+            this.close_info(window, cx);
+        })
+        .detach();
         cx.observe_window_bounds(window, |this, _, cx| this.toggle_pending(cx)).detach();
         Self {
             browser: cx.new(|cx| Browser::new(shared.clone(), window, cx)),
@@ -286,7 +292,7 @@ fn tooltip_at((x, y): (f32, f32), content: Div, cx: &App) -> AnyElement {
 
 impl Render for Ingame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let arrangement = Arrangement::new(window.viewport_size(), self.shown);
+        let arrangement = Arrangement::new(window.viewport_size(), row::HEIGHT, self.shown);
         cx.set_global(arrangement);
         set_scales(window, cx, arrangement.panel, arrangement.centre);
         let side = wheel::UNITS * arrangement.centre;

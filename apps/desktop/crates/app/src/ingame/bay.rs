@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     layout::Shared,
-    session::{ManageFighters, Mutate, Mutating, Session},
+    session::{ManageFighters, Mutate, Mutating, Session, Switched},
     textures::{Paint, Source},
     theme,
     ui::{
@@ -115,6 +115,12 @@ fn plain_drones(current: &Simulation, type_id: i32) -> Vec<usize> {
 impl Bay {
     pub fn new(slot: Slot, shared: Shared, cx: &mut Context<Self>) -> Self {
         cx.observe(&shared.session, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&shared.session, |this, _, Switched, cx| {
+            // A count that is typed in would go to the other fit.
+            this.typing = false;
+            this.set_open(false, cx);
+        })
+        .detach();
         let fighters = (slot == Slot::FighterBay).then(|| {
             cx.subscribe(&shared.session, |this, _, ManageFighters, cx| this.set_open(true, cx)).detach();
             cx.new(|cx| Fighters::new(shared.clone(), cx))

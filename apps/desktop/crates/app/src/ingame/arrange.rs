@@ -61,8 +61,10 @@ pub struct Arrangement {
     /// Pixels of the window for each of EVE's, in the panels and in the centre.
     pub panel: f32,
     pub centre: f32,
-    /// Of the centre block.
+    /// Of the centre block, in the window.
     origin: Point<Pixels>,
+    /// Of the layout, below the tabs.
+    top: Pixels,
     viewport: Size<Pixels>,
     shown: Shown,
 }
@@ -70,19 +72,23 @@ pub struct Arrangement {
 impl Global for Arrangement {}
 
 impl Arrangement {
-    pub fn new(viewport: Size<Pixels>, shown: Shown) -> Self {
-        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
+    /// With how high what is `above` the layout is, at the scale of the panels.
+    pub fn new(viewport: Size<Pixels>, above: f32, shown: Shown) -> Self {
+        let width = f32::from(viewport.width);
         let (left, right) = (shown.width(Panel::Browser), shown.width(Panel::Statistics));
         // The panels never grow, and scroll when the window is low.
         let panel = (width / (left + right + CENTRE.0)).clamp(CENTRE_SCALES.0, 1.0);
+        let top = above * panel;
+        let height = f32::from(viewport.height) - top;
         let room = width - (left + right) * panel;
         let centre = (room / CENTRE.0).min(height / CENTRE.1).clamp(CENTRE_SCALES.0, CENTRE_SCALES.1);
-        let origin = point(px(left * panel + (room - CENTRE.0 * centre) / 2.0), px((height - CENTRE.1 * centre) / 2.0));
-        Self { panel, centre, origin, viewport, shown }
+        let (x, y) = (left * panel + (room - CENTRE.0 * centre) / 2.0, top + (height - CENTRE.1 * centre) / 2.0);
+        Self { panel, centre, origin: point(px(x), px(y)), top: px(top), viewport, shown }
     }
 
+    /// Of the centre block, in the layout.
     pub fn origin(&self) -> Point<Pixels> {
-        self.origin
+        self.origin - point(px(0.0), self.top)
     }
 
     /// In the window, of a place in the centre block.
@@ -107,11 +113,11 @@ impl Arrangement {
         self.place((WHEEL.0 + UNITS / 2.0, 0.0)).x
     }
 
-    /// Where the item browser is, when it is shown.
+    /// Where the item browser is in the window, when it is shown.
     pub fn browser(&self) -> Option<Bounds<Pixels>> {
-        let corner = point(px(LEFT * self.panel), px(TOP * self.panel));
+        let corner = point(px(LEFT * self.panel), self.top + px(TOP * self.panel));
         let width = px((Panel::Browser.width() - LEFT) * self.panel);
-        let height = self.viewport.height - px((TOP + BOTTOM) * self.panel);
+        let height = self.viewport.height - self.top - px((TOP + BOTTOM) * self.panel);
         self.shown.browser.then(|| Bounds::new(corner, size(width, height)))
     }
 
@@ -143,7 +149,7 @@ mod tests {
     const NEITHER: Shown = Shown { browser: false, statistics: false };
 
     fn arrange(width: f32, height: f32, shown: Shown) -> Arrangement {
-        Arrangement::new(size(px(width), px(height)), shown)
+        Arrangement::new(size(px(width), px(height)), 0.0, shown)
     }
 
     /// The scale of the panels, that of the centre and where it starts.
@@ -170,6 +176,17 @@ mod tests {
         assert_arranged(arrange(5000.0, 3000.0, BOTH), (1.0, 3.0, 1529.0, 459.0));
         assert_arranged(arrange(689.0, 694.0, NEITHER), (1.0, 1.0, 0.0, 0.0));
         assert_arranged(arrange(1380.0, 694.0, NEITHER), (1.0, 1.0, 345.5, 0.0));
+    }
+
+    #[test]
+    fn leaves_room_for_the_tabs() {
+        let wide = Arrangement::new(size(px(1380.0), px(730.0)), 36.0, BOTH);
+        assert_arranged(wide, (1.0, 1.0, 408.0, 36.0));
+        assert_eq!(wide.origin(), point(px(408.0), px(0.0)));
+        assert_eq!(wide.browser(), Some(Bounds::new(point(px(15.0), px(48.0)), size(px(393.0), px(666.0)))));
+        // They are as large as the panels.
+        let small = Arrangement::new(size(px(690.0), px(365.0)), 36.0, BOTH);
+        assert_arranged(small, (0.5, 0.5, 204.0, 18.0));
     }
 
     /// Where the centre is on the screen, and how large.

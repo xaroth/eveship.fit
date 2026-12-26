@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use fitting::Fit;
+use fitting::{Fit, is_same};
 
 /// The fits saved on this computer.
 pub struct Saved {
@@ -31,6 +31,11 @@ impl Saved {
     /// A hull has one fit of a name.
     pub fn same_name(&self, fit: &Fit) -> Option<&Fit> {
         self.fits.iter().find(|one| is_for(one, fit))
+    }
+
+    /// Whether a fit is saved as it is.
+    pub fn has(&self, fit: &Fit) -> bool {
+        self.same_name(fit).is_some_and(|saved| is_same(saved, fit))
     }
 
     pub fn save(&mut self, fit: Fit) -> Result<()> {

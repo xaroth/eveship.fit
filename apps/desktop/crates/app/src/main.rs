@@ -12,6 +12,7 @@ mod prices;
 mod root;
 mod saved;
 mod session;
+mod tabs;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 mod textures;

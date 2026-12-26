@@ -12,7 +12,8 @@ use crate::{
     ui::{action, dialog, overlays::close, u},
 };
 
-/// Opens the fit in `text`, which for a killmail link first has to come from ESI.
+/// Opens the fit in `text`, in a new tab unless the one that is shown is empty. For a killmail link, it first has to come
+/// from ESI.
 pub fn open_fit(shared: &Shared, text: &str, cx: &mut App) -> Task<Result<()>> {
     let session = shared.session.clone();
     let opened = session.update(cx, |session, cx| session.import(text, cx));
@@ -23,7 +24,6 @@ pub fn open_fit(shared: &Shared, text: &str, cx: &mut App) -> Task<Result<()>> {
     let Some(link) = link else { return Task::ready(opened) };
     let clients = shared.clients.clone();
     let asked = cx.background_spawn(async move { clients.killmail(&link) });
-    // As the website, this replaces whatever is open by then.
     cx.spawn(async move |cx| {
         let killmail = asked.await?;
         session.update(cx, |session, cx| session.import(&killmail, cx))

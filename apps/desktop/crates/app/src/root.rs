@@ -1,8 +1,10 @@
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, App, ClipboardItem, Context, FocusHandle, KeyBinding, Window, actions, div, prelude::*, relative, rgb,
+    Action, AnyView, App, ClipboardItem, Context, Entity, FocusHandle, KeyBinding, KeyBindingContextPredicate, Window,
+    actions, div, prelude::*, relative, rgb,
 };
 
 use crate::{
@@ -13,13 +15,14 @@ use crate::{
     layout::{Layout, Shared},
     prices::Prices,
     saved::Saved,
-    session::Session,
+    session::{Session, Switched},
+    tabs::{Tabs, row},
     theme,
     ui::{Overlays, overlays::close, u},
 };
 
 /// Of the first window, which fits all of a layout at the size of EVE's pixels.
-pub const SIZE: (f32, f32) = (1380.0, 694.0);
+pub const SIZE: (f32, f32) = (1380.0, 694.0 + row::HEIGHT);
 
 actions!(
     eveship_fit,
@@ -29,9 +32,21 @@ actions!(
         Close,
         /// Moves the keys to the next thing they reach, or the one before.
         FocusNext,
-        FocusPrevious
+        FocusPrevious,
+        NewTab,
+        CloseTab,
+        /// Opens the last closed one.
+        ReopenTab,
+        NextTab,
+        PreviousTab,
+        ShowLastTab
     ]
 );
+
+/// By its place, from 0.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = eveship_fit, no_json)]
+struct ShowTab(usize);
 
 pub fn init(cx: &mut App) {
     gpui_base::init(cx);
@@ -42,7 +57,26 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", Close, Some("Root")),
         KeyBinding::new("tab", FocusNext, Some("Root")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("Root")),
+        KeyBinding::new("ctrl-tab", NextTab, Some("Root")),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("Root")),
     ]);
+    let mut tab_keys: Vec<(String, Box<dyn Action>)> = vec![
+        ("t".into(), Box::new(NewTab)),
+        ("w".into(), Box::new(CloseTab)),
+        ("f4".into(), Box::new(CloseTab)),
+        ("shift-t".into(), Box::new(ReopenTab)),
+        ("9".into(), Box::new(ShowLastTab)),
+    ];
+    tab_keys.extend((0..8).map(|place| ((place + 1).to_string(), Box::new(ShowTab(place)) as Box<dyn Action>)));
+    let root = Rc::new(KeyBindingContextPredicate::parse("Root").expect("a name"));
+    let tab_keys: Vec<_> = tab_keys
+        .into_iter()
+        .map(|(key, action)| {
+            // With Cmd on macOS, and Ctrl elsewhere.
+            KeyBinding::load(&format!("secondary-{key}"), action, Some(root.clone()), false, None, cx).expect("a key")
+        })
+        .collect();
+    cx.bind_keys(tab_keys);
     let fonts = [
         include_bytes!("../fonts/NotoSans-Regular.ttf").as_slice(),
         include_bytes!("../fonts/NotoSans-SemiBold.ttf").as_slice(),
@@ -63,6 +97,7 @@ pub struct Dirs {
 /// The content of the window: a layout, with what is open above it.
 pub struct Root {
     shared: Shared,
+    tabs: Entity<row::Row>,
     layout: AnyView,
     focus: FocusHandle,
 }
@@ -85,8 +120,25 @@ impl Root {
         let overlays = cx.new(|cx| Overlays::new(focus.clone(), cx));
         let prices = cx.new(|cx| Prices::new(session.clone(), clients.clone(), cx));
         let shared = Shared { session, loading, overlays, prices, clients };
+        cx.subscribe_in(&shared.session, window, |this, _, Switched, window, cx| {
+            // What is carried and what is in a menu are of the fit before.
+            cx.stop_active_drag(window);
+            let overlays = this.shared.overlays.read(cx);
+            if overlays.is_open() && !overlays.has_dialog() {
+                close(&this.shared.overlays, window, cx);
+            }
+        })
+        .detach();
+        let tabs = cx.new(|cx| row::Row::new(shared.clone(), cx));
         let layout = layout.build(shared.clone(), window, cx);
-        Self { shared, layout, focus }
+        Self { shared, tabs, layout, focus }
+    }
+
+    /// By a key, which a dialog that is open keeps.
+    fn change_tabs(&self, change: impl FnOnce(&mut Tabs), cx: &mut Context<Self>) {
+        if !self.shared.overlays.read(cx).has_dialog() {
+            self.shared.session.update(cx, |session, cx| session.change_tabs(change, cx));
+        }
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -129,6 +181,11 @@ impl Root {
     }
 
     #[cfg(test)]
+    pub fn tabs(&self) -> &Entity<row::Row> {
+        &self.tabs
+    }
+
+    #[cfg(test)]
     pub fn parts(&self) -> (&Shared, &AnyView) {
         (&self.shared, &self.layout)
     }
@@ -143,15 +200,28 @@ impl Render for Root {
             .on_action(cx.listener(|this, _: &Close, window, cx| close(&this.shared.overlays, window, cx)))
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.walk(false, window, cx)))
             .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| this.walk(true, window, cx)))
+            .on_action(cx.listener(|this, _: &NewTab, _, cx| this.change_tabs(Tabs::add, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
+                this.change_tabs(|tabs| tabs.close(tabs.active().id), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReopenTab, _, cx| this.change_tabs(Tabs::reopen, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.change_tabs(|tabs| tabs.step(false), cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.change_tabs(|tabs| tabs.step(true), cx)))
+            .on_action(cx.listener(|this, show: &ShowTab, _, cx| this.change_tabs(|tabs| tabs.show_at(show.0), cx)))
+            .on_action(cx.listener(|this, _: &ShowLastTab, _, cx| this.change_tabs(Tabs::show_last, cx)))
             .relative()
             .size_full()
+            // The layout first, as it says how large the panels are drawn, and with them the tabs.
+            .flex()
+            .flex_col_reverse()
             .bg(rgb(theme::BACKGROUND))
             .text_color(rgb(theme::TEXT))
             .font_family("Noto Sans")
             .text_size(u(13.0))
             // That of the font itself, as on the website.
             .line_height(relative(1.362))
-            .child(self.layout.clone())
+            .child(div().flex_1().min_h_0().w_full().child(self.layout.clone()))
+            .child(self.tabs.clone())
             .child(self.shared.overlays.clone())
     }
 }
