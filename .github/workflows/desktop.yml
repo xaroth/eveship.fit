@@ -39,6 +39,17 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
+      - name: Say where the tests crash
+        if: failure()
+        run: |
+          sudo apt-get install -y gdb
+          binary=$(cargo test --locked -p app --bin eveship-fit --no-run --message-format=json | jq -r 'select(.executable != null and .profile.test) | .executable' | tail -1)
+          cd crates/app
+          for run in 1 2 3; do
+            gdb -batch -ex 'handle SIGPIPE nostop noprint' -ex run -ex 'bt 60' -ex 'info threads' -ex 'thread apply all bt 12' "$binary" > gdb.log 2>&1 || true
+            if grep -q 'received signal' gdb.log; then tail -n 700 gdb.log; break; fi
+          done
+
   build:
     strategy:
       fail-fast: false
