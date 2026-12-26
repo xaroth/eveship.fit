@@ -2,8 +2,8 @@
 
 use fitting::{Game, MutationRange, MutationRoll, RollKind, format::short};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, IntoElement, SharedString, Window, div, linear_color_stop, linear_gradient,
-    prelude::*, relative, rgb,
+    AnyElement, ClickEvent, Context, Div, IntoElement, KeyDownEvent, SharedString, Stateful, StyleRefinement, Window,
+    div, linear_color_stop, linear_gradient, prelude::*, relative, rgb,
 };
 use gpui_base::slider::{Slider, SliderEvent, SliderIndicator, SliderState, SliderTrack};
 
@@ -11,7 +11,7 @@ use super::{Card, INNER, Shown, Slide, Sliding};
 use crate::{
     textures::{Paint, Source},
     theme,
-    ui::{Entry, icon, tip, u},
+    ui::{Entry, Reach, icon, outline, tip, u},
 };
 
 /// The widths of the value and change columns, and the gap between columns.
@@ -69,7 +69,11 @@ impl Card {
     ) -> Div {
         let ranges = game.mutation_ranges(shown.roll.base, shown.roll.mutaplasmid);
         self.set_sliders(&ranges, &shown.roll, window, cx);
-        let stats = ranges.iter().zip(&self.sliders).map(|(range, slide)| stat(game, range, slide, &shown.roll));
+        let stats = ranges.iter().zip(&self.sliders).enumerate().map(|(index, (&range, slide))| {
+            let keys = cx.listener(move |this, event, _, cx| this.slide_by_key(range, event, cx));
+            let track = div().id(("slider", index)).track_focus(&slide.focus).focus_visible(outline).on_key_down(keys);
+            stat(game, &range, slide, &shown.roll, track)
+        });
         let stats: Vec<Div> = stats.collect();
         div()
             .child(self.toolbar(game, shown, cx))
@@ -87,7 +91,7 @@ impl Card {
     ) {
         let key = |range: &MutationRange| (range.attribute_id, (range.min as f32, range.max as f32));
         if !ranges.iter().map(key).eq(self.sliders.iter().map(|slide| (slide.attribute, slide.range))) {
-            self.sliders = ranges.iter().map(|range| Self::slider(*range, cx)).collect();
+            self.sliders = ranges.iter().map(|range| Self::slider(*range, window, cx)).collect();
         }
         for (range, slide) in ranges.iter().zip(&self.sliders) {
             let value = roll.attributes.get(&range.attribute_id).copied().unwrap_or(range.base) as f32;
@@ -97,7 +101,7 @@ impl Card {
         }
     }
 
-    fn slider(range: MutationRange, cx: &mut Context<Self>) -> Slide {
+    fn slider(range: MutationRange, window: &mut Window, cx: &mut Context<Self>) -> Slide {
         let (min, max) = (range.min as f32, range.max as f32);
         // Any value, as far as the pointer can tell.
         let state = cx.new(|_| SliderState::new().min(min).max(max).step(0.0));
@@ -105,7 +109,26 @@ impl Card {
             SliderEvent::Change(value) => this.slide(range, f64::from(value.end()), cx),
             SliderEvent::Release(_) => this.release(cx),
         });
-        Slide { attribute: range.attribute_id, range: (min, max), state, _events: events }
+        // As the website, what the keys moved is taken once they leave.
+        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        let blur = cx.on_blur(&focus, window, |this, _, cx| this.release(cx));
+        Slide { attribute: range.attribute_id, range: (min, max), state, focus, _events: events, _blur: blur }
+    }
+
+    /// Arrows move by a hundredth of the range, as those of the website's slider.
+    fn slide_by_key(&mut self, range: MutationRange, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let state = self.sliders.iter().find(|slide| slide.attribute == range.attribute_id);
+        let Some(value) = state.map(|slide| f64::from(slide.state.read(cx).value().end())) else { return };
+        let step = (range.max - range.min) / 100.0;
+        let value = match event.keystroke.key.as_str() {
+            "left" | "down" => value - step,
+            "right" | "up" => value + step,
+            "home" => range.min,
+            "end" => range.max,
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.slide(range, value, cx);
     }
 
     /// Previews the value until the slider is let go.
@@ -132,8 +155,14 @@ impl Card {
 
     fn toolbar(&mut self, game: &std::sync::Arc<Game>, shown: &Shown, cx: &mut Context<Self>) -> Div {
         let button = |id: &'static str, hovered_text: u32| {
+            let lit = move |style: StyleRefinement| {
+                let style = style.bg(rgb(theme::BUTTON_ACTIVE)).border_color(rgb(theme::BUTTON_ACTIVE_EDGE));
+                style.text_color(rgb(hovered_text))
+            };
             div()
                 .id(id)
+                .tab_index(0)
+                .focus_visible(lit)
                 .flex_none()
                 .flex()
                 .items_center()
@@ -142,10 +171,7 @@ impl Card {
                 .h(u(30.0))
                 .bg(rgb(theme::BUTTON))
                 .border_color(rgb(theme::BUTTON_EDGE))
-                .hover(move |style| {
-                    let style = style.bg(rgb(theme::BUTTON_ACTIVE)).border_color(rgb(theme::BUTTON_ACTIVE_EDGE));
-                    style.text_color(rgb(hovered_text))
-                })
+                .hover(lit)
         };
         let roll = shown.roll.clone();
         let random = button("roll", theme::TEXT)
@@ -228,6 +254,7 @@ impl Card {
             let bar = div().w_full().h(u(3.0)).bg(rgb(theme::INPUT));
             let chip = div()
                 .id(("drone-chip", index))
+                .reach()
                 .w(u(width))
                 .flex()
                 .flex_col()
@@ -263,7 +290,7 @@ fn with_value(sliding: Sliding) -> impl Fn(&Game, &MutationRoll) -> MutationRoll
     }
 }
 
-fn stat(game: &Game, range: &MutationRange, slide: &Slide, roll: &MutationRoll) -> Div {
+fn stat(game: &Game, range: &MutationRange, slide: &Slide, roll: &MutationRoll, keys: Stateful<Div>) -> Div {
     let value = roll.attributes.get(&range.attribute_id).copied().unwrap_or(range.base);
     let span = range.max - range.min;
     let share = |value: f64| if span == 0.0 { 0.5 } else { ((value - range.min) / span) as f32 };
@@ -313,7 +340,7 @@ fn stat(game: &Game, range: &MutationRange, slide: &Slide, roll: &MutationRoll) 
         .items_center()
         .gap(u(GAP))
         .child(name)
-        .child(div().w(u(rest / 2.2)).child(Slider::new(&slide.state).w_full().child(track)))
+        .child(keys.w(u(rest / 2.2)).child(Slider::new(&slide.state).w_full().child(track)))
         .child(
             div()
                 .w(u(VALUE))

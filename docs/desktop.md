@@ -127,8 +127,17 @@ Choices:
 
 ## Testing
 
-- **Same numbers as the website**: one Rifter is compared with what the website shows. A script that runs
-  fits and edits through `packages/fitting`, for the Rust tests to replay, is still to be made.
+- **Same numbers as the website**: `apps/desktop/replay` runs the fits and edits of `cases.ts` through
+  `packages/fitting`, and writes the fit and its numbers after each step to `crates/fitting/tests/replay.jsonl`.
+  `replay.rs` does the same on the desktop and compares. The file records the versions of the SDE and dogma engine, from
+  `pnpm-lock.yaml`; the test downloads that SDE, and fails when `Cargo.lock` has another engine. After a change to
+  `packages/fitting`, the cases or those versions, make the file again from the root of the repository:
+
+  ```sh
+  pnpm install
+  pnpm exec vitest run --root apps/desktop/replay
+  ```
+
 - **Same look**: the hologram is compared with the screenshots in its package. The rest is compared by eye.
 - **Interaction**: a test sends mouse and key events to a headless window.
 - **Platforms**: CI tests on Linux, and builds on Windows and macOS.
@@ -158,11 +167,13 @@ Aside from what milestones 3 to 5 still add:
 
 - The website saves to the browser or to a character; the app only to this computer, so its button says "Save".
 - What needs a login is there, but off: the character, corporation and alliance fits, and the filter on skills.
-- A mutated item is not loaded by its item link, and its editor opens next to the pointer or the list, not the slot.
-- Show Info opens next to the pointer, and its variations cannot be picked with the keyboard.
-- A squadron dragged from a tube to the fighter bay with the copy key held is moved, not copied.
-- Mutated items cannot be copied by dragging, and mutated drones cannot be dragged.
-- The keyboard does not reach bays, menus and dialogs, other than Escape.
+- A mutated item is not loaded by its item link.
+- The menu of an item in the item browser has no "Fit Mutated".
+- Context menus cannot be opened with the keyboard, and the repair rate picker is walked with the arrows, not Tab.
+- Shift+Enter does not step the state of a slot back, as Shift and a click do.
+- Tab past the end of an open card or popover goes to the start of the window.
+- Removing a row of a bay with the keyboard does not move on to the next row.
+- The editor of a mutated item and Show Info stay where they opened when the list under them scrolls.
 - The app has no page around the fitting window, so no character menu and no footer.
 
 ## Risks

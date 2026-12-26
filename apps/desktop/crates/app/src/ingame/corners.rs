@@ -23,7 +23,7 @@ use crate::{
     root::Close,
     textures::{Paint, Source},
     theme,
-    ui::{dialog::editor_style, icon, texture, tip, tip_with, u},
+    ui::{Place, Reach, dialog::editor_style, icon, measure, outline, texture, tip, tip_with, u},
 };
 
 const COPIED_TIME: Duration = Duration::from_secs(2);
@@ -112,6 +112,7 @@ impl Corners {
             None => {
                 let name = div()
                     .id("name")
+                    .reach()
                     .max_w(u(NAME_WIDTH))
                     .truncate()
                     .on_click(cx.listener(|this, _, window, cx| this.rename(window, cx)))
@@ -120,16 +121,22 @@ impl Corners {
             }
         };
         let session = self.shared.session.clone();
+        let place = Place::default();
         let info = div()
             .id("info")
+            .child(measure(&place))
+            .tab_index(0)
+            .focus_visible(|style| outline(style).opacity(1.0))
             .opacity(0.6)
             .hover(|style| style.opacity(1.0))
-            .on_click(move |event, window, cx| {
-                info::show(&session, (ship, Subject::Hull), event.position(), Side::Right, window, cx);
+            .on_click(move |_, window, cx| {
+                info::show(&session, (ship, Subject::Hull), place.get(), Side::Right, window, cx);
             })
             .child(texture(info::ICON, 16.0));
         let link = div()
             .id("link")
+            .tab_index(0)
+            .focus_visible(|style| outline(style).opacity(1.0))
             .mx(u(2.0))
             .opacity(0.6)
             .hover(|style| style.opacity(1.0))
@@ -158,6 +165,7 @@ impl Corners {
             div()
                 .id(id)
                 .px(u(2.0))
+                .when(to.is_some(), |arrow| arrow.reach())
                 .opacity(if to.is_some() { 0.6 } else { 0.25 })
                 .when_some(to, |arrow, to| {
                     arrow
@@ -177,6 +185,7 @@ impl Corners {
             let (go, show) = (self.shared.session.clone(), self.shared.session.clone());
             div()
                 .id(("history", index))
+                .reach()
                 .flex_none()
                 .w(u(7.0))
                 .h(u(if index == position { 15.0 } else { 11.0 }))

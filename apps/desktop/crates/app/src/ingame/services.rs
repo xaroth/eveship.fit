@@ -1,6 +1,7 @@
 use fitting::{Rack, Simulation, Slot, State, Subject};
 use gpui::{
-    ClickEvent, Context, DragMoveEvent, IntoElement, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*,
+    ClickEvent, Context, DragMoveEvent, FocusHandle, IntoElement, MouseButton, MouseDownEvent, SharedString, Window,
+    div, prelude::*,
 };
 
 use super::{
@@ -11,7 +12,7 @@ use super::{
 use crate::{
     layout::Shared,
     textures::{Paint, Source},
-    ui::{icon, texture, tip, tip_with, u},
+    ui::{Place, Reach, icon, keys_within, measure, outline, texture, tip, tip_with, u},
 };
 
 /// EVE always draws this many, those the structure does not have as a faint outline.
@@ -45,7 +46,9 @@ impl Services {
         }
     }
 
-    fn slot(&self, shown: &Simulation, index: u8, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn slot(&self, shown: &Simulation, index: u8, keys: &(FocusHandle, bool), cx: &Context<Self>) -> gpui::Div {
+        let (focus, focused) = (&keys.0, keys.1);
+        let place = Place::default();
         let session = self.shared.session.read(cx);
         let slot = Rack::Service.slot(index);
         let content = shown.content(slot);
@@ -69,6 +72,7 @@ impl Services {
         };
         let body = div()
             .id(("service", usize::from(index)))
+            .child(measure(&place))
             .relative()
             .size(u(SIZE))
             .when(!is_available, |body| body.opacity(0.1))
@@ -78,16 +82,19 @@ impl Services {
             )
             .child(div().absolute().inset_0().flex().items_center().justify_center().children(image))
             .when(is_available, |body| {
+                let anchor = place.clone();
                 body.cursor_pointer()
+                    .reach()
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         slot::press(&this.shared.session, slot, event.modifiers().shift, cx);
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            let anchor = anchor.get();
                             let session = &this.shared.session;
                             let Some(current) = session.read(cx).simulation() else { return };
-                            let entries = slot::menu(session, current, slot, event.position);
+                            let entries = slot::menu(session, current, slot, anchor);
                             this.shared
                                 .overlays
                                 .update(cx, |overlays, cx| overlays.open_menu(event.position, entries, cx));
@@ -100,8 +107,8 @@ impl Services {
             });
 
         let group = SharedString::from(format!("service-{index}"));
-        let place = div().relative().group(group.clone()).size(u(SIZE));
-        let Some(content) = content.filter(|_| !is_new) else { return place.child(body) };
+        let wrapper = div().relative().group(group.clone()).size(u(SIZE)).track_focus(focus);
+        let Some(content) = content.filter(|_| !is_new) else { return wrapper.child(body) };
         let body = body.on_drag(Dragged::Slot(slot, content.type_id), Dragged::image);
         let session = self.shared.session.clone();
         let tooltip = move |_: &mut Window, cx: &mut gpui::App| {
@@ -111,6 +118,8 @@ impl Services {
         let action = |id: &'static str, name: &'static str, label: &'static str| {
             let button = div()
                 .id((id, usize::from(index)))
+                .tab_index(0)
+                .focus_visible(|style| outline(style).opacity(1.0))
                 .opacity(0.7)
                 .hover(|style| style.opacity(1.0))
                 .child(texture(name, ACTION_SIZE));
@@ -119,11 +128,13 @@ impl Services {
         let unfit = action("unfit", "icons/38_16_200", "Unfit Module");
         let info = action("info", info::ICON, "Show Info");
         let type_id = content.type_id;
-        let show = cx.listener(move |this: &mut Self, event: &ClickEvent, window: &mut Window, cx| {
+        let info_place = Place::default();
+        let (anchor, info) = (info_place.clone(), (info.0, info.1.child(measure(&info_place))));
+        let show = cx.listener(move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx| {
             let session = &this.shared.session;
             let Some(current) = session.read(cx).simulation() else { return };
             let Some(at) = current.fit().items.iter().position(|item| item.slot == slot) else { return };
-            info::show(session, (type_id, Subject::Item(at)), event.position(), Side::Right, window, cx);
+            info::show(session, (type_id, Subject::Item(at)), anchor.get(), Side::Right, window, cx);
         });
         let power = action("power", "icons/38_16_207", slot::power_label(content.state));
         let edit = |change: fn(&Simulation, Slot) -> Option<fitting::Fit>| {
@@ -138,25 +149,29 @@ impl Services {
             .pb(u(1.0))
             .flex()
             .flex_col_reverse()
-            .invisible()
-            .group_hover(group, |style| style.visible())
+            .when(!focused, |actions| actions.invisible().group_hover(group, |style| style.visible()))
             .child(tip(("unfit-tip", usize::from(index)), unfit.0, unfit.1.on_click(edit(Simulation::without))))
             .child(tip(("info-tip", usize::from(index)), info.0, info.1.on_click(show)))
             .child(tip(("power-tip", usize::from(index)), power.0, power.1.on_click(edit(slot::toggled_power))));
-        place.child(tip_with(("service-tip", usize::from(index)), tooltip, body)).child(actions)
+        wrapper.child(tip_with(("service-tip", usize::from(index)), tooltip, body)).child(actions)
     }
 }
 
 impl Render for Services {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // It was let go elsewhere.
         if self.over.is_some() && !cx.has_active_drag() {
             self.over = None;
             let session = self.shared.session.clone();
             cx.defer(move |cx| session.update(cx, |session, cx| session.clear_preview(cx)));
         }
+        // As the website, the actions show while the keys are on the slot or one of them.
+        let keys: Vec<_> =
+            (0..SLOTS).map(|index| keys_within(("service-keys", usize::from(index)), window, cx)).collect();
         let shown = self.shared.session.read(cx).shown().filter(|shown| shown.is_structure());
-        let slots = shown.map(|shown| (0..SLOTS).map(|index| self.slot(shown, index, cx)).collect::<Vec<_>>());
+        let slots = shown.map(|shown| {
+            (0..SLOTS).zip(&keys).map(|(index, keys)| self.slot(shown, index, keys, cx)).collect::<Vec<_>>()
+        });
         div()
             .id("services")
             .flex()

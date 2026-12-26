@@ -8,23 +8,25 @@ use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 use fitting::{Fit, Game, MutatedDrones, MutationRoll, Simulation, Slot};
 use gpui::{
-    Anchor, Bounds, Context, Div, EventEmitter, FocusHandle, IntoElement, MouseDownEvent, Pixels, Render, SharedString,
-    Window, anchored, canvas, deferred, div, prelude::*, px, relative, rgb,
+    Bounds, Context, Div, EventEmitter, FocusHandle, IntoElement, MouseDownEvent, Pixels, Render, SharedString, Window,
+    canvas, deferred, div, prelude::*, relative, rgb,
 };
 use gpui_base::{input::TextareaState, slider::SliderState};
 
 use crate::{
     layout::Shared,
-    root::Close,
+    root::{Close, FocusNext, FocusPrevious},
     session::{Mutate, Mutating},
     theme,
-    ui::{texture, type_icon, u},
+    ui::{Reach, beside, outline, texture, type_icon, u},
 };
 
 /// Of the card, in EVE's pixels.
 const WIDTH: f32 = 460.0;
 const BORDER: f32 = 1.0;
 const PADDING: f32 = 12.0;
+/// Between the card and what it is beside.
+const GAP: f32 = 8.0;
 /// What is left of the width for what is in it.
 const INNER: f32 = WIDTH - 2.0 * (BORDER + PADDING);
 
@@ -56,7 +58,10 @@ struct Slide {
     attribute: i32,
     range: (f32, f32),
     state: gpui::Entity<SliderState>,
+    /// For the keys.
+    focus: FocusHandle,
     _events: gpui::Subscription,
+    _blur: gpui::Subscription,
 }
 
 pub struct Card {
@@ -237,6 +242,7 @@ impl Card {
             let selected = self.tab == tab;
             div()
                 .id(id)
+                .reach()
                 .relative()
                 .pt(u(4.0))
                 .pb(u(6.0))
@@ -268,6 +274,14 @@ impl Card {
         }
     }
 
+    fn close_picker(&mut self, cx: &mut Context<Self>) {
+        if self.picking.take().is_some() {
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn outside(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let in_list = self.picking.is_some() && self.list.get().contains(&event.position);
         if !in_list && !self.shared.overlays.read(cx).is_open() {
@@ -294,6 +308,8 @@ impl Render for Card {
             canvas(move |bounds, _, cx| popup.update(cx, |session, _| session.popup = bounds), |_, (), _, _| {});
         let close = div()
             .id("mutate-close")
+            .tab_index(0)
+            .focus_visible(|style| outline(style).opacity(1.0))
             .absolute()
             .right(u(8.0))
             .top(u(8.0))
@@ -319,16 +335,20 @@ impl Render for Card {
             .text_size(u(13.0))
             .line_height(relative(1.362))
             .on_action(cx.listener(|this, _: &Close, _, cx| this.escape(cx)))
-            .on_key_down(cx.listener(|this, event, _, cx| this.pick_by_key(event, cx)))
+            // Before what is focused takes it as a press.
+            .capture_key_down(cx.listener(|this, event, _, cx| this.pick_by_key(event, cx)))
+            // Tab closes the open list, as on the website.
+            .on_action(cx.listener(|this, _: &FocusNext, _, cx| this.close_picker(cx)))
+            .on_action(cx.listener(|this, _: &FocusPrevious, _, cx| this.close_picker(cx)))
             .on_mouse_down_out(cx.listener(|this, event, _, cx| this.outside(event, cx)))
             .child(measure.absolute().top_0().left_0().size_full())
             .child(header)
             .child(self.tabs(cx))
             .child(panel.flex().flex_col().gap(u(10.0)).pt(u(10.0)).pb(u(6.0)))
             .child(close);
-        let corner = if self.asked.left { Anchor::TopRight } else { Anchor::TopLeft };
-        let anchored = anchored().anchor(corner).position(self.asked.at).snap_to_window_with_margin(px(8.0));
-        div().absolute().child(deferred(anchored.child(card)).with_priority(1))
+        let gap = window.rem_size() * GAP;
+        let card = beside(self.asked.anchor, self.asked.left, gap, card);
+        div().absolute().child(deferred(card).with_priority(1))
     }
 }
 

@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use fitting::{Slot, State, Subject};
 use gpui::{
-    AppContext, ClipboardItem, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, WindowHandle, point, px, size,
+    AppContext, ClipboardItem, Entity, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, WindowHandle,
+    point, px, size,
 };
 
 use crate::{
@@ -81,6 +82,8 @@ impl Driver {
                 cx.new(|cx| Root::new(dirs, clients, Layout::default(), window, cx))
             })
             .unwrap();
+        // Nothing hears of where the keys are in a window which is not the active one.
+        cx.update_window(window.into(), |_, window, _| window.activate_window()).unwrap();
         cx.run_until_parked();
         Self { cx, window, data }
     }
@@ -118,12 +121,14 @@ impl Driver {
 
     fn key(&mut self, key: &'static str) {
         let key = Keystroke::parse(key).unwrap();
+        let pressed = key.clone();
         self.cx
             .update_window(self.window.into(), |_, window, cx| {
-                window.dispatch_keystroke(key, cx);
+                window.dispatch_keystroke(pressed, cx);
             })
             .unwrap();
-        self.draw();
+        // What is focused is pressed when the key comes up.
+        self.event(PlatformInput::KeyUp(KeyUpEvent { keystroke: key }));
     }
 
     fn paste(&mut self, text: &str) {
@@ -231,6 +236,8 @@ impl Drop for Driver {
 }
 
 const SEARCH: Point<Pixels> = Point { x: px(200.0), y: px(112.0) };
+/// The count of the only row in the cargo.
+const COUNT: Point<Pixels> = Point { x: px(470.0), y: px(535.0) };
 /// The first row of the list in the item browser.
 const FIRST_ROW: Point<Pixels> = Point { x: px(120.0), y: px(184.0) };
 
@@ -523,6 +530,19 @@ fn launches_and_manages_fighters() {
     driver.drop(first);
     assert_eq!(squadron(&mut driver, 0), Some(5));
 
+    // With the copy key, the squadron is in the bay as well.
+    let stored = |driver: &mut Driver| {
+        let (shared, _) = driver.parts();
+        driver.cx.update(|cx| {
+            let items = &shared.session.read(cx).simulation().unwrap().fit().items;
+            items.iter().filter(|item| item.slot == Slot::FighterBay).map(|item| item.quantity).sum::<u32>()
+        })
+    };
+    let before = stored(&mut driver);
+    driver.drag(first, row);
+    driver.release(row, MouseButton::Left, Modifiers::control(), 1);
+    assert_eq!((squadron(&mut driver, 0), stored(&mut driver)), (Some(5), before + 5));
+
     driver.key("escape");
     driver.screenshot("fighters-closed");
     // Manage, in the statistics, opens the bay again: its first tube is there to be emptied.
@@ -647,6 +667,27 @@ fn mutates_a_module_and_a_drone() {
     driver.key("escape");
     assert!(!driver.cx.update(|cx| layout.read(cx).mutating()));
 
+    // A copy of it, dragged with the copy key, rolls the same.
+    let extenders = |driver: &mut Driver| {
+        driver.cx.update(|cx| {
+            let items = &shared.session.read(cx).simulation().unwrap().fit().items;
+            let mut extenders: Vec<_> = items
+                .iter()
+                .map(|item| (item.slot, item.mutation.as_ref().map(|one| one.attributes.clone())))
+                .collect();
+            extenders.sort_by_key(|(slot, _)| *slot != Slot::Cargo);
+            extenders
+        })
+    };
+    let cargo = at(436.0, 624.0);
+    driver.drag(slot, cargo);
+    driver.release(cargo, MouseButton::Left, Modifiers::control(), 1);
+    driver.settle();
+    driver.screenshot("mutate-copied");
+    let copied = extenders(&mut driver);
+    assert_eq!(copied.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(), [Slot::Cargo, Slot::Medium(0)]);
+    assert!(copied[0].1.is_some() && copied[0].1 == copied[1].1);
+
     driver.paste("[Vexor, Drones]\n\n\n\n\n\nHammerhead II x7\n");
     driver.settle();
     driver.click(at(449.0, 661.0), none);
@@ -665,14 +706,14 @@ fn mutates_a_module_and_a_drone() {
     };
     assert_eq!(quantities(&mut driver), [(true, 7)]);
     // Only the third drone rolls.
-    driver.click(at(992.0, 400.0), none);
-    driver.click(at(1213.0, 352.0), none);
+    driver.click(at(726.0, 391.0), none);
+    driver.click(at(947.0, 343.0), none);
     driver.settle();
     driver.screenshot("mutate-drone-rolled");
     assert_eq!(quantities(&mut driver), [(true, 1), (true, 2), (true, 4)]);
-    driver.click(at(1236.0, 352.0), none);
+    driver.click(at(970.0, 343.0), none);
     driver.screenshot("mutate-drone-more");
-    driver.click(at(1284.0, 423.0), none);
+    driver.click(at(1018.0, 414.0), none);
     driver.settle();
     driver.screenshot("mutate-drones-set");
     assert!(driver.cx.update(|cx| layout.read(cx).mutating()));
@@ -737,16 +778,32 @@ fn shows_info_on_things() {
     let gun = informing(&mut driver).unwrap();
     assert_eq!(gun.1, Subject::Item(0));
 
-    driver.click(at(757.0, 200.0), Modifiers::default());
+    driver.click(at(775.0, 186.0), Modifiers::default());
     driver.settle();
     driver.screenshot("app-info-variations");
-    driver.move_to(at(760.0, 290.0), false);
+    driver.move_to(at(778.0, 300.0), false);
     driver.settle();
     driver.screenshot("app-info-preview");
-    driver.double_click(at(760.0, 290.0));
+    driver.double_click(at(778.0, 300.0));
     driver.settle();
     driver.screenshot("app-info-swapped");
-    assert_ne!(informing(&mut driver).unwrap().0, gun.0);
+    let swapped = informing(&mut driver).unwrap().0;
+    assert_ne!(swapped, gun.0);
+
+    // Tab to a variation previews it, and Enter fits it.
+    let (shared, _) = driver.parts();
+    let previews = |driver: &mut Driver| driver.cx.update(|cx| shared.session.read(cx).is_preview());
+    driver.move_to(at(1200.0, 600.0), false);
+    driver.click(at(775.0, 186.0), Modifiers::default());
+    for _ in 0..12 {
+        if !previews(&mut driver) {
+            driver.key("tab");
+        }
+    }
+    driver.screenshot("app-info-keys");
+    assert!(previews(&mut driver));
+    driver.key("enter");
+    assert_ne!(informing(&mut driver).unwrap().0, swapped);
     driver.key("escape");
     assert_eq!(informing(&mut driver), None);
 
@@ -774,6 +831,13 @@ fn tells_the_bonuses_of_a_ship() {
     driver.click(below(1.0), Modifiers::default());
     driver.move_to(point(px(84.0), below(2.0).y), false);
     driver.screenshot("app-bonuses-hull");
+    // They are higher than a tooltip gets, and the wheel over the hull goes through them.
+    driver.event(PlatformInput::Scroll(ScrollEvent {
+        position: point(px(84.0), below(2.0).y),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-1000.0))),
+        ..Default::default()
+    }));
+    driver.screenshot("app-bonuses-scrolled");
 
     driver.paste("[Rifter, Test]");
     driver.settle();
@@ -837,4 +901,100 @@ fn picks_and_makes_damage_profiles() {
     assert_eq!(profiles(&mut driver), (1, None));
     let renamed = driver.cx.update(|cx| shared.session.read(cx).profiles().list()[0].name.clone());
     assert_eq!(renamed, "EM only 2");
+}
+
+#[test]
+fn works_the_window_with_the_keys() {
+    let mut driver = Driver::start("keys");
+    driver.settle();
+    driver.paste("[Vexor, Test]\n\n\n200mm AutoCannon II, Republic Fleet EMP S\n\nDrone Damage Amplifier II x1");
+    driver.settle();
+    let none = Modifiers::default();
+    let at = |x: f32, y: f32| point(px(x), px(y));
+
+    // A slot which was pressed has the keys: Enter and Space press it again.
+    let gun = Slot::High(0);
+    let slot = driver.on_wheel((-136.9, -194.7));
+    let first = driver.state(gun);
+    driver.click(slot, none);
+    let second = driver.state(gun);
+    driver.key("enter");
+    let third = driver.state(gun);
+    assert!(first != second && second != third);
+    driver.key("space");
+    assert!(driver.state(gun) != third);
+
+    // Tab moves on, and Shift+Tab back.
+    let before = driver.state(gun);
+    driver.key("tab");
+    driver.screenshot("keys-next");
+    driver.key("shift-tab");
+    driver.screenshot("keys-slot");
+    driver.key("enter");
+    assert!(driver.state(gun) != before);
+    // The next one is the first of its actions, which takes the charge out.
+    let charge = |driver: &mut Driver| {
+        let (shared, _) = driver.parts();
+        driver.cx.update(|cx| shared.session.read(cx).simulation().unwrap().content(gun)?.charge)
+    };
+    assert!(charge(&mut driver).is_some());
+    driver.key("tab");
+    driver.key("enter");
+    assert_eq!(charge(&mut driver), None);
+
+    // A menu is walked with the arrows.
+    driver.press(slot, MouseButton::Right, none, 1);
+    driver.key("up");
+    driver.key("down");
+    driver.screenshot("keys-menu");
+    driver.key("escape");
+
+    // The count of a row in the bay.
+    let count = |driver: &mut Driver| {
+        let (shared, _) = driver.parts();
+        driver.cx.update(|cx| {
+            let items = &shared.session.read(cx).simulation().unwrap().fit().items;
+            items.iter().filter(|item| item.slot == Slot::Cargo).map(|item| item.quantity).sum::<u32>()
+        })
+    };
+    driver.click(at(436.0, 624.0), none);
+    driver.screenshot("keys-bay");
+    driver.click(COUNT, none);
+    driver.key("up");
+    driver.screenshot("keys-up");
+    assert_eq!(count(&mut driver), 2);
+    driver.key("up");
+    driver.key("down");
+    assert_eq!(count(&mut driver), 2);
+    driver.key("ctrl-a");
+    driver.paste("7");
+    driver.screenshot("keys-count");
+    driver.key("enter");
+    assert_eq!(count(&mut driver), 7);
+    // Escape takes back what is typed, and only then closes the bay.
+    driver.key("ctrl-a");
+    driver.paste("9");
+    driver.key("escape");
+    assert_eq!(count(&mut driver), 7);
+    driver.screenshot("keys-count-reverted");
+    driver.key("escape");
+    driver.screenshot("keys-bay-closed");
+
+    // Pasting works wherever the keys are.
+    driver.key("tab");
+    driver.paste(RIFTER);
+    driver.settle();
+    assert_eq!(driver.ship(), Some(587));
+
+    // A dialog keeps the keys, and its button closes it.
+    driver.paste("killmail:1/ab");
+    let (shared, _) = driver.parts();
+    let asks = |driver: &mut Driver| driver.cx.update(|cx| shared.overlays.read(cx).has_dialog());
+    assert!(asks(&mut driver));
+    driver.key("tab");
+    driver.key("tab");
+    driver.key("shift-tab");
+    driver.screenshot("keys-dialog");
+    driver.key("enter");
+    assert!(!asks(&mut driver));
 }

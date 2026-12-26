@@ -27,7 +27,10 @@ actions!(
     [
         Paste,
         /// Closes what is on top, or stops renaming.
-        Close
+        Close,
+        /// Moves the keys to the next thing they reach, or the one before.
+        FocusNext,
+        FocusPrevious
     ]
 );
 
@@ -35,7 +38,12 @@ pub fn init(cx: &mut App) {
     gpui_base::init(cx);
     let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
     // Of a context, as one without goes before those of a text field.
-    cx.bind_keys([KeyBinding::new(paste, Paste, Some("Root")), KeyBinding::new("escape", Close, Some("Root"))]);
+    cx.bind_keys([
+        KeyBinding::new(paste, Paste, Some("Root")),
+        KeyBinding::new("escape", Close, Some("Root")),
+        KeyBinding::new("tab", FocusNext, Some("Root")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("Root")),
+    ]);
     let fonts = [
         include_bytes!("../fonts/NotoSans-Regular.ttf").as_slice(),
         include_bytes!("../fonts/NotoSans-SemiBold.ttf").as_slice(),
@@ -72,10 +80,12 @@ impl Root {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        // What had it can go away, and then no key would arrive.
+        cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)).detach();
         let session = cx.new(|_| Session::new(Saved::open(&dirs.data), DamageProfiles::open(&dirs.data)));
         let loading = cx.new(|_| Loading::default());
         data::follow(dirs.cache, &session, &loading, cx);
-        let overlays = cx.new(|_| Overlays::new(focus.clone()));
+        let overlays = cx.new(|cx| Overlays::new(focus.clone(), cx));
         let prices = cx.new(|cx| Prices::new(session.clone(), clients.clone(), cx));
         let shared = Shared { session, loading, overlays, prices, clients };
         let layout = layout.build(shared.clone(), window, cx);
@@ -106,6 +116,21 @@ impl Root {
         .detach();
     }
 
+    fn walk(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = self.shared.overlays.read(cx).dialog_focus();
+        // A dialog keeps the keys within it.
+        for _ in 0..500 {
+            if back {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            if dialog.as_ref().is_none_or(|dialog| dialog.contains_focused(window, cx)) {
+                break;
+            }
+        }
+    }
+
     fn scale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
         let scale = (f32::from(viewport.width) / SIZE.0).min(f32::from(viewport.height) / SIZE.1);
@@ -134,6 +159,8 @@ impl Render for Root {
             .key_context("Root")
             .on_action(cx.listener(|this, _: &Paste, window, cx| this.paste(window, cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| close(&this.shared.overlays, window, cx)))
+            .on_action(cx.listener(|this, _: &FocusNext, window, cx| this.walk(false, window, cx)))
+            .on_action(cx.listener(|this, _: &FocusPrevious, window, cx| this.walk(true, window, cx)))
             .relative()
             .size_full()
             .flex()

@@ -1,12 +1,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyView, App, Context, Entity, FocusHandle, IntoElement, Pixels, Point, SharedString, Window, anchored,
-    deferred, div, prelude::*, rgb,
+    Anchor, AnyView, App, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Point, SharedString, Window,
+    anchored, deferred, div, prelude::*, rgb,
 };
 
 use super::{texture, u};
-use crate::theme;
+use crate::{
+    root::{FocusNext, FocusPrevious},
+    theme,
+};
 
 pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -42,6 +45,8 @@ impl Entry {
 struct Menu {
     at: Point<Pixels>,
     entries: Vec<Entry>,
+    /// The entry the pointer or the keys are on.
+    active: Option<usize>,
 }
 
 /// What is shown above a layout: a menu or a dialog.
@@ -52,15 +57,26 @@ pub struct Overlays {
     popup: Option<(Point<Pixels>, AnyView)>,
     /// Gets the focus back.
     home: FocusHandle,
+    /// Of the menu, popup or dialog that is open.
+    menu_focus: FocusHandle,
+    popup_focus: FocusHandle,
+    dialog_focus: FocusHandle,
+    /// Had the focus before a menu or popup took it.
+    before: Option<FocusHandle>,
+    /// What was opened has yet to take the focus.
+    taking: bool,
 }
 
 impl Overlays {
-    pub fn new(home: FocusHandle) -> Self {
-        Self { menu: None, dialog: None, popup: None, home }
+    pub fn new(home: FocusHandle, cx: &mut App) -> Self {
+        let (menu_focus, popup_focus, dialog_focus) = (cx.focus_handle(), cx.focus_handle(), cx.focus_handle());
+        let (menu, dialog, popup, before) = (None, None, None, None);
+        Self { menu, dialog, popup, home, menu_focus, popup_focus, dialog_focus, before, taking: false }
     }
 
     pub fn open_menu(&mut self, at: Point<Pixels>, entries: Vec<Entry>, cx: &mut Context<Self>) {
-        self.menu = Some(Menu { at, entries });
+        self.menu = Some(Menu { at, entries, active: None });
+        self.taking = true;
         cx.notify();
     }
 
@@ -68,12 +84,15 @@ impl Overlays {
         self.menu = None;
         self.popup = None;
         self.dialog = Some(dialog);
+        self.before = None;
+        self.taking = true;
         cx.notify();
     }
 
     pub fn open_popup(&mut self, at: Point<Pixels>, popup: AnyView, cx: &mut Context<Self>) {
         self.menu = None;
         self.popup = Some((at, popup));
+        self.taking = true;
         cx.notify();
     }
 
@@ -89,12 +108,68 @@ impl Overlays {
         self.dialog.is_some()
     }
 
+    /// What the keys stay within while a dialog is open.
+    pub fn dialog_focus(&self) -> Option<FocusHandle> {
+        self.dialog.as_ref().map(|_| self.dialog_focus.clone())
+    }
+
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.popup = None;
+        let before = self.before.take();
         if self.dialog.take().is_some() {
             window.focus(&self.home, cx);
+        } else if let Some(before) = before {
+            window.focus(&before, cx);
         }
+        cx.notify();
+    }
+
+    fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.taking) {
+            return;
+        }
+        if self.dialog.is_some() {
+            // Unless something in it, like a text field, has it already; known once it is drawn.
+            let focus = self.dialog_focus.clone();
+            cx.defer_in(window, move |_, window, cx| {
+                if !focus.contains_focused(window, cx) {
+                    window.focus(&focus, cx);
+                }
+            });
+            return;
+        }
+        let focus = if self.menu.is_some() { &self.menu_focus } else { &self.popup_focus };
+        self.before = window.focused(cx).or(self.before.take());
+        window.focus(focus, cx);
+    }
+
+    /// As the website walks a menu; Tab does nothing in one.
+    fn menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = &mut self.menu else { return };
+        let items = menu.entries.iter().enumerate().filter(|(_, entry)| matches!(entry, Entry::Item { .. }));
+        let items: Vec<usize> = items.map(|(index, _)| index).collect();
+        let at = menu.active.and_then(|active| items.iter().position(|&index| index == active));
+        let count = items.len();
+        let next = match event.keystroke.key.as_str() {
+            "down" => at.map_or(0, |at| (at + 1) % count.max(1)),
+            "up" => at.and_then(|at| at.checked_sub(1)).unwrap_or(count.saturating_sub(1)),
+            "home" => 0,
+            "end" => count.saturating_sub(1),
+            "enter" | "space" => {
+                let Some(Entry::Item { run, .. }) = menu.active.and_then(|active| menu.entries.get(active)) else {
+                    return;
+                };
+                let run = run.clone();
+                cx.stop_propagation();
+                self.close(window, cx);
+                window.defer(cx, move |window, cx| run(window, cx));
+                return;
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        menu.active = items.get(next).copied();
         cx.notify();
     }
 }
@@ -105,7 +180,8 @@ pub fn close(overlays: &Entity<Overlays>, window: &mut Window, cx: &mut App) {
 }
 
 impl Render for Overlays {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.take_focus(window, cx);
         let this = cx.entity();
         let menu = self.menu.as_ref().map(|menu| {
             let entries = menu.entries.iter().enumerate().map(|(index, entry)| {
@@ -131,7 +207,13 @@ impl Render for Overlays {
                     .child(div().flex_none().size(u(16.0)).children(icon.map(|icon| texture(icon, 16.0))))
                     .child(label.clone());
                 let (this, run) = (this.clone(), run.clone());
-                item.hover(|style| style.bg(rgb(theme::MENU_HOVER)))
+                item.when(menu.active == Some(index), |item| item.bg(rgb(theme::MENU_HOVER)))
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        if let Some(menu) = this.menu.as_mut().filter(|_| *over) {
+                            menu.active = Some(index);
+                            cx.notify();
+                        }
+                    }))
                     .on_click(move |_, window, cx| {
                         close(&this, window, cx);
                         run(window, cx);
@@ -140,6 +222,10 @@ impl Render for Overlays {
             });
             let list = div()
                 .id("menu")
+                .track_focus(&self.menu_focus)
+                .on_key_down(cx.listener(Self::menu_key))
+                .on_action(|_: &FocusNext, _, _| {})
+                .on_action(|_: &FocusPrevious, _, _| {})
                 .occlude()
                 .min_w(u(160.0))
                 .py(u(6.0))
@@ -153,6 +239,7 @@ impl Render for Overlays {
         let popup = self.popup.clone().map(|(at, popup)| {
             let popup = div()
                 .id("popup")
+                .track_focus(&self.popup_focus)
                 .occlude()
                 .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close(window, cx)))
                 .child(popup);
@@ -161,6 +248,7 @@ impl Render for Overlays {
         let dialog = self.dialog.clone().map(|dialog| {
             let shade = div()
                 .id("dialog")
+                .track_focus(&self.dialog_focus)
                 .occlude()
                 .absolute()
                 .inset_0()

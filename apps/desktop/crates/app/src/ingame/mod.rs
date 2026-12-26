@@ -19,8 +19,8 @@ mod statistics;
 mod wheel;
 
 use gpui::{
-    Anchor, AnyElement, Context, Div, Entity, IntoElement, Pixels, Point, Subscription, Window, anchored, deferred,
-    div, point, prelude::*, px, relative, rgb,
+    Anchor, AnyElement, Bounds, Context, Div, Entity, IntoElement, Pixels, Point, Subscription, Window, anchored,
+    deferred, div, point, prelude::*, px, relative, rgb,
 };
 
 use crate::{
@@ -29,7 +29,7 @@ use crate::{
     root::SIZE,
     session::{Mutate, ShowInfo},
     theme,
-    ui::{bubble, texture, u},
+    ui::{Reach, bubble, texture, u},
 };
 use augmentations::Augmentations;
 use browser::Browser;
@@ -150,6 +150,7 @@ impl Ingame {
             if shown { (theme::BUTTON_ACTIVE, theme::BUTTON_ACTIVE_EDGE) } else { (theme::BUTTON, theme::BUTTON_EDGE) };
         div()
             .id(id)
+            .reach()
             .absolute()
             .h(u(39.0))
             .flex()
@@ -246,6 +247,13 @@ fn origin(window: &Window) -> Point<Pixels> {
     point(start(viewport.width, SIZE.0), start(viewport.height, SIZE.1))
 }
 
+/// Of a square in the layout, around a place in EVE's pixels, in the window.
+fn square(window: &Window, (x, y): (f32, f32), size: f32) -> Bounds<Pixels> {
+    let unit = window.rem_size();
+    let corner = origin(window) + point(unit * (x - size / 2.0), unit * (y - size / 2.0));
+    Bounds::new(corner, gpui::size(unit * size, unit * size))
+}
+
 /// A tooltip above a place in the layout, for what is painted and so has no element.
 fn tooltip_at((x, y): (f32, f32), content: Div) -> AnyElement {
     let bubble = bubble(content.into_any_element());
@@ -291,11 +299,12 @@ impl Render for Ingame {
             .when(self.shows_browser, |window| {
                 let (left, top, width, bottom) = BROWSER;
                 let place = div().absolute().left(u(left)).top(u(top)).bottom(u(bottom)).w(u(width));
-                window.child(place.child(self.browser.clone()))
+                // First for the keys, as on the website, and the statistics last.
+                window.child(place.tab_group().tab_index(-1).child(self.browser.clone()))
             })
             .when(self.shows_statistics, |window| {
                 let place = div().absolute().left(u(1100.0)).top(u(64.0)).bottom(u(16.0)).w(u(statistics::WIDTH));
-                window.child(place.child(self.statistics.clone()))
+                window.child(place.tab_group().tab_index(1).child(self.statistics.clone()))
             })
             .children(self.updating(cx))
             .children(self.mutate.as_ref().map(|(card, _)| card.clone()))

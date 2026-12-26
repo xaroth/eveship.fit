@@ -1,7 +1,9 @@
 //! What every layout is built from, in the style of the website.
 
+mod anchor;
 mod button;
 pub mod dialog;
+mod focus;
 mod icon;
 pub mod overlays;
 mod tip;
@@ -11,7 +13,9 @@ use gpui_base::Scrollbar;
 
 use crate::theme;
 
+pub use anchor::{Place, beside, measure};
 pub use button::{action, frame};
+pub use focus::{Reach, keys_within, outline};
 pub use icon::{icon, texture, type_icon};
 pub use overlays::{Entry, Overlays};
 pub use tip::{bubble, tip, tip_wide, tip_with};

@@ -1,7 +1,9 @@
+use std::collections::HashMap;
+
 use fitting::{Placement, Simulation, Slot, Subject};
 use gpui::{
-    App, ClickEvent, Context, DragMoveEvent, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    Rgba, Window, canvas, div, point, prelude::*, px, rgb, rgba,
+    App, ClickEvent, Context, DragMoveEvent, FocusHandle, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, Point, Rgba, Window, canvas, div, point, prelude::*, px, rgb, rgba,
 };
 
 use super::{
@@ -16,7 +18,7 @@ use crate::{
     layout::Shared,
     textures::{Paint, Source},
     theme,
-    ui::{Entry, icon, texture, type_icon, u},
+    ui::{Entry, icon, outline, texture, type_icon, u},
 };
 
 const RADIUS: f32 = 319.0;
@@ -28,7 +30,7 @@ const ACTION_SIZE: f32 = 13.0;
 /// The market group of boosters.
 const BOOSTERS: i32 = 977;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Kind {
     Implant,
     Booster,
@@ -44,14 +46,14 @@ struct Place {
 }
 
 /// What the pointer is on: a place, and one of its actions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Target {
     kind: Kind,
     position: usize,
     action: Option<Action>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Action {
     Unfit,
     Info,
@@ -63,6 +65,10 @@ const ACTIONS: [(Action, &str); 2] = [(Action::Unfit, "icons/38_16_200"), (Actio
 pub struct Augmentations {
     shared: Shared,
     hovered: Option<Target>,
+    /// Of what the keys reach.
+    keys: HashMap<Target, FocusHandle>,
+    /// The hover is where the keys are, and not where the pointer is.
+    keyed: bool,
 }
 
 impl Kind {
@@ -114,7 +120,7 @@ fn places(simulation: &Simulation) -> Vec<Place> {
 impl Augmentations {
     pub fn new(shared: Shared, cx: &mut Context<Self>) -> Self {
         cx.observe(&shared.session, |_, _, cx| cx.notify()).detach();
-        Self { shared, hovered: None }
+        Self { shared, hovered: None, keys: HashMap::new(), keyed: false }
     }
 
     fn places(&self, cx: &Context<Self>) -> Vec<Place> {
@@ -144,6 +150,7 @@ impl Augmentations {
     }
 
     fn hover(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        self.keyed = false;
         // The actions are only there for the slot the pointer comes from.
         let target = self.hit(event.position, window, cx).map(|(target, _)| target).filter(|target| {
             let same = |before: Target| (before.kind, before.position) == (target.kind, target.position);
@@ -157,19 +164,64 @@ impl Augmentations {
 
     fn click(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some((target, place)) = self.hit(event.position(), window, cx) else { return };
-        match (target.action, place.slot) {
+        self.act(target.action, place, window, cx);
+    }
+
+    fn act(&mut self, action: Option<Action>, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        match (action, place.slot) {
             (Some(Action::Unfit), Some(slot)) => {
                 self.shared.session.update(cx, |session, cx| session.edit(|current| current.without(slot), cx));
             }
             (Some(Action::Info), _) => {
                 if let Some(what) = self.subject(&place, cx) {
                     let side = Self::side(place.kind);
-                    info::show(&self.shared.session, what, event.position(), side, window, cx);
+                    let at = at(place.kind, place.position as f32, action_radius(1));
+                    let anchor = super::square(window, at, ACTION_SIZE);
+                    info::show(&self.shared.session, what, anchor, side, window, cx);
                 }
             }
             (Some(_), _) => {}
             (None, _) => self.browse(place, cx),
         }
+    }
+
+    /// Shows what the keys are on as the pointer would, and gives what they can reach, which is painted.
+    fn keys(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+        let focused = self.keys.iter().find(|(_, focus)| focus.is_focused(window)).map(|(&target, _)| target);
+        match focused.filter(|_| window.last_input_was_keyboard()) {
+            Some(target) => (self.hovered, self.keyed) = (Some(target), true),
+            None if std::mem::take(&mut self.keyed) => self.hovered = None,
+            None => {}
+        }
+        let mut keys = Vec::new();
+        for place in self.places(cx) {
+            let filled = place.type_id.is_some();
+            let actions = ACTIONS.iter().enumerate().filter(|_| filled);
+            let actions = actions.map(|(index, &(action, _))| (Some(action), action_radius(index), ACTION_SIZE));
+            for (action, radius, size) in std::iter::once((None, RADIUS, SIZE)).chain(actions) {
+                let target = Target { kind: place.kind, position: place.position, action };
+                let focus = self.keys.entry(target).or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true));
+                let (x, y) = at(place.kind, place.position as f32, radius);
+                let key = div()
+                    .id(("augmentation-key", keys.len()))
+                    .track_focus(focus)
+                    .absolute()
+                    .left(u(x - size / 2.0))
+                    .top(u(y - size / 2.0))
+                    .size(u(size))
+                    // A slot lights up as under the pointer.
+                    .when(action.is_some(), |key| key.focus_visible(outline))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        // Those of the pointer are the layer's.
+                        if matches!(event, ClickEvent::Keyboard(_)) {
+                            cx.stop_propagation();
+                            this.act(action, place, window, cx);
+                        }
+                    }));
+                keys.push(key);
+            }
+        }
+        keys
     }
 
     /// What Show Info is about, for a filled slot.
@@ -194,7 +246,8 @@ impl Augmentations {
         let Some((_, place)) = self.hit(event.position, window, cx) else { return };
         let mut entries = Vec::new();
         if let Some(what) = self.subject(&place, cx) {
-            let entry = info::entry("Show Info", &self.shared.session, what, event.position, Self::side(place.kind));
+            let anchor = super::square(window, at(place.kind, place.position as f32, RADIUS), SIZE);
+            let entry = info::entry("Show Info", &self.shared.session, what, anchor, Self::side(place.kind));
             entries.extend([entry, Entry::Separator]);
         }
         let this = cx.entity();
@@ -237,7 +290,8 @@ impl Augmentations {
 
     fn drop(&mut self, dragged: Dragged, window: &Window, cx: &mut Context<Self>) {
         if let Some(onto) = self.onto(dragged, window.mouse_position(), window, cx) {
-            self.shared.session.update(cx, |session, cx| dragged.drop(onto, false, session, cx));
+            let copy = copies(window.modifiers());
+            self.shared.session.update(cx, |session, cx| dragged.drop(onto, copy, session, cx));
         }
     }
 
@@ -290,7 +344,8 @@ impl Augmentations {
 }
 
 impl Render for Augmentations {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let keys = self.keys(window, cx);
         let session = self.shared.session.read(cx);
         let layer = div().id("augmentations").absolute().left_0().top_0().size_full();
         let Some(shown) = session.shown() else { return layer };
@@ -368,6 +423,7 @@ impl Render for Augmentations {
             )
             .children(signs)
             .children(icons)
+            .children(keys)
             .children(tooltip)
     }
 }

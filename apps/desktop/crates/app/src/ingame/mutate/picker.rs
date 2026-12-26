@@ -56,6 +56,15 @@ impl Card {
         let current = roll.mutaplasmid;
         let select = div()
             .id("mutaplasmid")
+            .tab_index(0)
+            .focus_visible(|style| style.border_color(rgb(theme::MUTED)))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if this.picking.is_none() && matches!(event.keystroke.key.as_str(), "up" | "down") {
+                    this.picking = Some(current);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .size_full()
             .flex()
             .items_center()
@@ -140,7 +149,6 @@ impl Card {
             "up" => self.picking = to(at.saturating_sub(1)),
             "down" => self.picking = to(at + 1),
             "enter" | "space" => self.choose(active, cx),
-            "tab" => self.picking = None,
             _ => return,
         }
         cx.stop_propagation();

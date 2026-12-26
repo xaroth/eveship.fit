@@ -357,22 +357,34 @@ fn moves_a_mutated_item_out_of_a_bay_with_its_roll() {
     let cargo = simulate(cargo);
     assert_eq!(cargo.stacks(Slot::Cargo)[0].mutated_from, Some(extender));
 
-    let fitted = edit(&cargo, |fit| fit.with_bay_item(at, None));
+    let fitted = edit(&cargo, |fit| fit.with_bay_item(at, None, false));
     let [item] = &fitted.fit().items[..] else { panic!() };
     assert_eq!((item.slot, item.mutation.is_some()), (Slot::Medium(0), true));
 
     // What it replaces goes into the cargo.
     let full = edit(&cargo, |fit| fit.with_type(extender, Some(Slot::Medium(0))));
-    let swapped = edit(&full, |fit| fit.with_bay_item(at, Some(Slot::Medium(0))));
+    let swapped = edit(&full, |fit| fit.with_bay_item(at, Some(Slot::Medium(0)), false));
     assert_eq!(swapped.stacks(Slot::Cargo)[0].mutated_from, None);
-    assert!(cargo.with_bay_item(at, Some(Slot::Low(0))).is_none());
+    assert!(cargo.with_bay_item(at, Some(Slot::Low(0)), false).is_none());
 
     let none = edit(&cargo, |fit| fit.with_item_quantity(at, 0));
     assert!(none.fit().items.is_empty());
 
     let drones = edit(&hull("Vexor"), |fit| fit.with_type(id(HOBGOBLIN), Some(Slot::Cargo)));
     let (stored, at) = drones.with_bay_item_mutation(0, Some(&drone(Best))).unwrap();
-    let launched = edit(&simulate(stored), |fit| fit.with_bay_item(at, None));
+    let launched = edit(&simulate(stored), |fit| fit.with_bay_item(at, None, false));
     assert_eq!(bay(&launched), [(1, State::Active)]);
     assert_eq!(rolls(&launched).len(), 1);
+}
+
+#[test]
+fn copies_a_mutated_item_and_keeps_the_original() {
+    let fit = edit(&drake(), |fit| fit.with_mutation(0, Some(&roll(RollKind::Best))));
+    let copied = edit(&fit, |fit| fit.with_copied_to_bay(Slot::Medium(0), Slot::Cargo));
+    let at = copied.fit().items.iter().position(|item| item.slot == Slot::Cargo).unwrap();
+    let both = edit(&copied, |fit| fit.with_bay_item(at, Some(Slot::Medium(1)), true));
+    let items = &both.fit().items;
+    assert_eq!(items.len(), 3);
+    let rolled: Vec<_> = items.iter().filter_map(|item| Some(&item.mutation.as_ref()?.attributes)).collect();
+    assert!(rolled.len() == 3 && rolled.iter().all(|&one| one == rolled[0]));
 }

@@ -1,12 +1,12 @@
 //! The Variations tab: hovering one previews it in place of the fitted one, and double clicking fits it there.
 
 use fitting::{Fit, Info, Place, Simulation};
-use gpui::{AnyElement, Context, IntoElement, div, prelude::*, rgb};
+use gpui::{AnyElement, ClickEvent, Context, FocusHandle, IntoElement, Window, div, prelude::*, rgb};
 
 use super::{Card, ICON, PADDING, Tab, WIDTH, row};
 use crate::{
     theme,
-    ui::{texture, tip, type_icon, u},
+    ui::{outline, texture, tip, type_icon, u},
 };
 
 /// Of a row, what is left beside the info button.
@@ -45,24 +45,20 @@ impl Swap {
 }
 
 impl Card {
-    pub(super) fn variation_rows(&self, info: &Info, cx: &Context<Self>) -> Vec<AnyElement> {
-        let session = self.shared.session.read(cx);
-        let Some(game) = session.game() else { return Vec::new() };
-        let at = match self.asked.subject {
-            fitting::Subject::Item(at) => Some(at),
-            _ => None,
-        };
+    pub(super) fn variation_rows(
+        &mut self,
+        info: &Info,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let Some(game) = self.shared.session.read(cx).game().cloned() else { return Vec::new() };
         let mut rows = Vec::new();
-        for (group, types) in &self.variations {
+        for (group, types) in self.variations.clone() {
             let header = div().flex_none().mt(u(4.0)).px(u(PADDING)).py(u(5.0)).bg(rgb(theme::TREE_HEADER));
             rows.push(header.child(group.clone()).into_any_element());
-            for &type_id in types {
+            for type_id in types {
                 let current = type_id == self.asked.type_id;
-                let swap = session
-                    .simulation()
-                    .zip(at)
-                    .filter(|_| !current)
-                    .and_then(|(simulation, at)| Swap::of(info, simulation, at, type_id));
+                let swap = (!current).then(|| self.swap(info, type_id, cx)).flatten();
                 let name = game.type_name(type_id).unwrap_or("Unknown").to_owned();
                 let label = div()
                     .w(u(LABEL))
@@ -71,15 +67,21 @@ impl Card {
                     .gap(u(6.0))
                     .child(type_icon(type_id, 24.0))
                     .child(div().min_w_0().truncate().child(name));
-                let label = match swap {
-                    Some(swap) => {
+                let focus = swap.map(|_| self.focus_of(type_id, window, cx));
+                let label = match swap.zip(focus) {
+                    Some((swap, focus)) => {
                         let id = ("variation", type_id as usize);
                         let button = div()
                             .id(id)
+                            .track_focus(&focus)
+                            .focus_visible(outline)
                             .on_hover(cx.listener(move |this, over, _, cx| this.hover(swap, type_id, *over, cx)))
-                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                                if event.click_count() == 2 {
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                // Enter fits it; with the pointer it takes a double click.
+                                if event.click_count() == 2 || matches!(event, ClickEvent::Keyboard(_)) {
                                     this.activate(swap, type_id, cx);
+                                    // What was pressed cannot be pressed again, which would leave the card.
+                                    window.focus(&this.focus, cx);
                                 }
                             }))
                             .child(label);
@@ -90,6 +92,8 @@ impl Card {
                 };
                 let button = div()
                     .id(("variation-info", type_id as usize))
+                    .tab_index(0)
+                    .focus_visible(|style| outline(style).opacity(1.0))
                     .flex_none()
                     .opacity(0.6)
                     .hover(|style| style.opacity(1.0))
@@ -107,6 +111,37 @@ impl Card {
             }
         }
         rows
+    }
+
+    fn swap(&self, info: &Info, type_id: i32, cx: &Context<Self>) -> Option<Swap> {
+        let fitting::Subject::Item(at) = self.asked.subject else { return None };
+        Swap::of(info, self.shared.session.read(cx).simulation()?, at, type_id)
+    }
+
+    /// A tab stop which previews while the keys are on it, as hovering does.
+    fn focus_of(&mut self, type_id: i32, window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
+        if let Some((focus, _)) = self.keys.get(&type_id) {
+            return focus.clone();
+        }
+        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        let over = move |this: &mut Self, over: bool, cx: &mut Context<Self>| {
+            let session = this.shared.session.read(cx);
+            let Some(game) = session.game() else { return };
+            let info = game.info(this.asked.type_id, this.asked.subject, session.simulation());
+            if let Some(swap) = this.swap(&info, type_id, cx) {
+                this.hover(swap, type_id, over, cx);
+            }
+        };
+        let listeners = [
+            cx.on_focus(&focus, window, move |this, window, cx| {
+                if window.last_input_was_keyboard() {
+                    over(this, true, cx);
+                }
+            }),
+            cx.on_blur(&focus, window, move |this, _, cx| over(this, false, cx)),
+        ];
+        self.keys.insert(type_id, (focus.clone(), listeners));
+        focus
     }
 
     fn hover(&mut self, swap: Swap, type_id: i32, over: bool, cx: &mut Context<Self>) {

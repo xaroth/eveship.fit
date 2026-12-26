@@ -15,7 +15,7 @@ use crate::{
     damage_profiles::UNIFORM,
     layout::Shared,
     theme,
-    ui::{Entry, action, texture, tip, u},
+    ui::{Entry, Reach, action, texture, tip, u},
 };
 
 pub const WIDTH: f32 = 280.0;
@@ -205,6 +205,7 @@ impl Statistics {
         });
         let picker = div()
             .id("repair")
+            .reach()
             .relative()
             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| this.pick_repair(event, cx)))
             .child(div().absolute().left_0().top(u(-4.0)).child(texture("shared/triangleup", 8.0)))
@@ -414,6 +415,7 @@ impl Statistics {
             .child(
                 div()
                     .id(title)
+                    .reach()
                     .on_click(toggle)
                     .flex()
                     .items_center()

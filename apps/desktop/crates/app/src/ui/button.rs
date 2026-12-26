@@ -1,4 +1,4 @@
-use gpui::{Div, ElementId, SharedString, Stateful, div, prelude::*, rgb};
+use gpui::{Div, ElementId, SharedString, Stateful, StyleRefinement, div, prelude::*, rgb};
 
 use super::u;
 use crate::theme;
@@ -23,7 +23,10 @@ pub fn frame(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .whitespace_nowrap()
         .map(|button| {
             if on {
-                button.hover(|style| style.bg(rgb(theme::BUTTON_ACTIVE)).border_color(rgb(theme::BUTTON_ACTIVE_EDGE)))
+                let lit = |style: StyleRefinement| {
+                    style.bg(rgb(theme::BUTTON_ACTIVE)).border_color(rgb(theme::BUTTON_ACTIVE_EDGE))
+                };
+                button.hover(lit).tab_index(0).focus_visible(lit)
             } else {
                 button.text_color(rgb(theme::MUTED))
             }

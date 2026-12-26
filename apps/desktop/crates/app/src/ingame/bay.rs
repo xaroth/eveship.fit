@@ -1,14 +1,15 @@
-use std::{cell::Cell, rc::Rc};
+use std::collections::HashMap;
 
 use fitting::{
     Placement, RollKind, Simulation, Slot, Stack, Usage,
     format::{Rounding, number},
 };
 use gpui::{
-    Anchor, AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, FontWeight, IntoElement,
-    MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, Window, anchored, canvas, deferred, div, point,
-    prelude::*, rgb,
+    Anchor, AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight,
+    IntoElement, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, Subscription, Window, anchored,
+    deferred, div, prelude::*, rgb,
 };
+use gpui_base::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 
 use super::{
     dragged::{Dragged, copies},
@@ -21,13 +22,11 @@ use crate::{
     session::{ManageFighters, Mutate, Mutating, Session},
     textures::{Paint, Source},
     theme,
-    ui::{Entry, action, icon, texture, tip_with, type_icon, u},
+    ui::{Entry, Place, Reach, action, dialog::editor_style, icon, measure, outline, texture, tip_with, type_icon, u},
 };
 
 /// EVE lets a ship have this many drones in space.
 const MOST_DRONES: u32 = 5;
-/// In EVE's pixels, between the open list and the window to mutate in.
-const BESIDE_LIST: f32 = 8.0;
 
 /// The cargo, drone or fighter bay: how full it is, and what is in it once opened.
 pub struct Bay {
@@ -42,9 +41,24 @@ pub struct Bay {
     hovered_row: Option<i32>,
     /// What something is dragged over.
     over: Option<(Surface, bool)>,
-    /// Of the open list, which the window to mutate in goes beside.
-    panel: Rc<Cell<Bounds<Pixels>>>,
+    /// Of the open list, and of the bay itself, which the window to mutate in goes beside.
+    panel: Place,
+    button: Place,
+    /// The keys go from the bay into its list, and back.
+    button_focus: FocusHandle,
+    panel_focus: FocusHandle,
+    /// A count is typed in which is not taken yet, so Escape is for that.
+    typing: bool,
 }
+
+/// The number of a row, which can be typed in.
+struct Count {
+    input: Entity<InputState>,
+    _events: Subscription,
+}
+
+/// What tells a row apart from the others, whatever its number.
+type Row = (i32, Option<i32>);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Surface {
@@ -59,7 +73,10 @@ fn dropped(bay: Slot, dragged: Dragged, copy: bool, current: &Simulation) -> Opt
         Dragged::Stored(from, _) if from == bay => None,
         Dragged::Stored(_, type_id) if copy => current.with_type(type_id, Some(bay)),
         Dragged::Stored(from, type_id) => current.with_type_from(from, type_id, Some(bay)),
-        Dragged::Item(at, _) if bay != Slot::Cargo => current.with_bay_item(at, Some(bay)),
+        Dragged::Item(at, _) if bay != Slot::Cargo => current.with_bay_item(at, Some(bay), copy),
+        Dragged::Slot(slot, _) if copy && matches!(bay, Slot::Cargo | Slot::FighterBay) => {
+            current.with_copied_to_bay(slot, bay)
+        }
         Dragged::Slot(Slot::FighterTube(tube), _) if bay == Slot::FighterBay => current.with_unloaded(tube),
         Dragged::Slot(slot, _) if bay == Slot::Cargo => current.with_unfit_to_cargo(slot),
         _ => None,
@@ -100,11 +117,19 @@ impl Bay {
             cx.new(|cx| Fighters::new(shared.clone(), cx))
         });
         let (this, overlays, session) = (cx.weak_entity(), shared.overlays.clone(), shared.session.clone());
-        cx.intercept_keystrokes(move |event, _, cx| {
+        cx.intercept_keystrokes(move |event, window, cx| {
             // What is on top is what Escape closes: a menu, a dialog or the window to mutate in.
             let covered = overlays.read(cx).is_open() || !session.read(cx).popup.is_empty();
             if event.keystroke.key == "escape" && !covered {
-                let _ = this.update(cx, |this, cx| this.set_open(false, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if this.typing {
+                        return;
+                    }
+                    if this.open && this.panel_focus.contains_focused(window, cx) {
+                        window.focus(&this.button_focus, cx);
+                    }
+                    this.set_open(false, cx);
+                });
             }
         })
         .detach();
@@ -116,7 +141,11 @@ impl Bay {
             fighters,
             hovered_row: None,
             over: None,
-            panel: Rc::default(),
+            panel: Place::default(),
+            button: Place::default(),
+            button_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            panel_focus: cx.focus_handle(),
+            typing: false,
         }
     }
 
@@ -198,7 +227,7 @@ impl Bay {
     fn fit(&mut self, stack: Stack, cx: &mut Context<Self>) {
         let Stack { type_id, mutated_from, at, .. } = stack;
         self.shared.session.update(cx, |session, cx| match mutated_from {
-            Some(base) => session.fit_item(at, base, None, cx),
+            Some(base) => session.fit_item(at, base, None, false, cx),
             None => session.fit_stored(Slot::Cargo, type_id, None, cx),
         });
     }
@@ -215,18 +244,18 @@ impl Bay {
             self.hovered_row = None;
         }
         self.shared.session.update(cx, |session, cx| match mutated_from {
-            Some(base) if over => session.try_item(at, base, None, cx),
+            Some(base) if over => session.try_item(at, base, None, false, cx),
             Some(_) => session.clear_preview(cx),
             None => session.hover_stored(type_id, over, cx),
         });
     }
 
     /// Mutates a row as it is asked to, at the base values, and opens the window for it beside the list.
-    fn mutate(&mut self, stack: Stack, window: &Window, cx: &mut Context<Self>) {
+    fn mutate(&mut self, stack: Stack, cx: &mut Context<Self>) {
         let Stack { type_id, mutated_from, at, .. } = stack;
-        let panel = self.panel.get();
-        let corner = point(panel.right() + window.rem_size() * BESIDE_LIST, panel.top());
         let is_drone = self.slot == Slot::DroneBay;
+        // As the website: a drone's beside the bay, an item of the cargo's beside the list.
+        let anchor = if is_drone { self.button.get() } else { self.panel.get() };
         let base = mutated_from.unwrap_or(type_id);
         self.shared.session.update(cx, |session, cx| {
             let Some(current) = session.simulation() else { return };
@@ -248,7 +277,7 @@ impl Bay {
                 session.edit(|_| Some(fit), cx);
                 Mutating::Cargo { at, base }
             };
-            cx.emit(Mutate { target, at: corner, left: false });
+            cx.emit(Mutate { target, anchor, left: false });
         });
     }
 
@@ -284,8 +313,8 @@ impl Bay {
             }
             let label = if mutated { "Edit Mutation" } else { "Mutate" };
             let mutating = this.clone();
-            entries.push(Entry::new(label, move |window, cx| {
-                mutating.update(cx, |this, cx| this.mutate(stack, window, cx));
+            entries.push(Entry::new(label, move |_, cx| {
+                mutating.update(cx, |this, cx| this.mutate(stack, cx));
             }));
             if mutated {
                 entries.push(Entry::new("Remove Mutation", move |_, cx| {
@@ -298,7 +327,70 @@ impl Bay {
         }
     }
 
-    fn contents(&self, simulation: &Simulation, cx: &Context<Self>) -> Div {
+    /// The number typed in a row takes its place, when it is one.
+    fn set_count(&mut self, (type_id, mutated_from): Row, text: &str, cx: &mut Context<Self>) {
+        let bay = self.slot;
+        self.typing = false;
+        let Some(count) = text.trim().parse::<u32>().ok().filter(|&count| count >= 1) else { return cx.notify() };
+        self.edit(
+            move |current| {
+                let stacks = current.stacks(bay);
+                let same = |stack: &Stack| (stack.type_id, stack.mutated_from) == (type_id, mutated_from);
+                let stack = stacks.into_iter().find(same)?;
+                with_count(current, bay, stack, count)
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// A field for each row, which keeps up with its number while it is not typed in.
+    fn counts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> HashMap<Row, Entity<InputState>> {
+        let stacks = self.shared.session.read(cx).simulation().map(|current| current.stacks(self.slot));
+        let mut counts = HashMap::new();
+        for stack in stacks.filter(|_| self.open).into_iter().flatten() {
+            let row = (stack.type_id, stack.mutated_from);
+            let key = (row.0 as usize) << 1 | usize::from(row.1.is_some());
+            let bay = cx.entity();
+            let count = window.use_keyed_state(("count", key), cx, |window, cx| {
+                let input = cx.new(|cx| {
+                    let mut input = InputState::new(window, cx);
+                    input.set_editor_style(editor_style());
+                    input
+                });
+                let events = cx.subscribe_in(&input, window, move |_, input, event, window, cx| {
+                    let text = input.read(cx).value();
+                    let focused = input.focus_handle(cx).is_focused(window);
+                    bay.update(cx, |bay, cx| match event {
+                        InputEvent::Change => {
+                            bay.typing = focused;
+                            cx.notify();
+                        }
+                        InputEvent::PressEnter { .. } | InputEvent::Blur if bay.typing => bay.set_count(row, &text, cx),
+                        _ => {}
+                    });
+                    cx.notify();
+                });
+                Count { input, _events: events }
+            });
+            let input = count.read(cx).input.clone();
+            let number = stack.quantity.to_string();
+            let typed = self.typing && input.focus_handle(cx).is_focused(window);
+            if !typed && input.read(cx).value() != number {
+                input.update(cx, |input, cx| input.set_value(number, window, cx));
+            }
+            counts.insert(row, input);
+        }
+        counts
+    }
+
+    fn contents(
+        &self,
+        simulation: &Simulation,
+        counts: &HashMap<Row, Entity<InputState>>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let stacks = simulation.stacks(self.slot);
         let list = div().py(u(12.0)).flex().flex_col().gap(u(10.0)).map(|list| match self.fighters {
             // As wide as the tubes.
@@ -334,7 +426,10 @@ impl Bay {
             div().px(u(8.0)).font_weight(FontWeight::SEMIBOLD).child(format!("Active drones: {active} / {most}"))
         });
         list.children(drones)
-            .child(div().children(stacks.into_iter().map(|stack| self.row(simulation, stack, cx))))
+            .child(div().children(stacks.into_iter().filter_map(|stack| {
+                let count = counts.get(&(stack.type_id, stack.mutated_from))?;
+                Some(self.row(simulation, stack, count, window, cx))
+            })))
             .child(remove_all)
     }
 
@@ -342,7 +437,14 @@ impl Bay {
         self.shared.session.update(cx, |session, cx| session.edit(change, cx));
     }
 
-    fn row(&self, simulation: &Simulation, stack: Stack, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn row(
+        &self,
+        simulation: &Simulation,
+        stack: Stack,
+        count: &Entity<InputState>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let Stack { type_id, quantity, mutated_from, at, .. } = stack;
         let bay = self.slot;
         // Rows of the same type differ in where they start.
@@ -358,22 +460,79 @@ impl Bay {
             div()
                 .id((id, key))
                 .opacity(0.6)
+                .occlude()
                 .hover(|style| style.opacity(1.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.edit(move |current| with_count(current, bay, stack, to), cx);
                 }))
                 .child(texture(texture_name, 8.0))
         };
+        let row = (type_id, mutated_from);
+        let value = count.read(cx).value();
+        let digits = value.len().max(1) as f32;
+        let (up, down, back) = (count.clone(), count.clone(), count.clone());
+        // Of the number typed in, or else of the row.
+        let typed = move |count: &Entity<InputState>, cx: &App| {
+            count.read(cx).value().trim().parse::<u32>().unwrap_or(quantity)
+        };
+        let field = div()
+            .w(u(digits * 7.5 + 2.0))
+            .line_height(u(18.0))
+            .capture_action(cx.listener(move |this, _: &MoveUp, _, cx| {
+                cx.stop_propagation();
+                let number = typed(&up, cx) + 1;
+                this.set_count(row, &number.to_string(), cx);
+            }))
+            .capture_action(cx.listener(move |this, _: &MoveDown, _, cx| {
+                cx.stop_propagation();
+                let number = typed(&down, cx).saturating_sub(1).max(1);
+                this.set_count(row, &number.to_string(), cx);
+            }))
+            // Takes back what is typed; only without that does it close the bay.
+            .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
+                if std::mem::take(&mut this.typing) {
+                    cx.stop_propagation();
+                    back.update(cx, |input, cx| input.set_value(quantity.to_string(), window, cx));
+                    cx.notify();
+                }
+            }))
+            // The input keeps this free after its caret, and would scroll the number out to do so.
+            .child(div().mr(gpui::px(-10.0)).child(Input::new(count)));
+        let focus = count.focus_handle(cx);
         let steps = div()
             .flex()
             .flex_col()
             .gap(u(2.0))
-            .invisible()
-            .group_hover(group.clone(), |style| style.visible())
             .child(step("more", "shared/triangleup", quantity + 1))
             .child(step("fewer", "shared/triangledown", quantity.saturating_sub(1).max(1)));
+        // The arrows take the place of the "x" while the pointer is on them, or the keys are in the field.
+        let typing = focus.is_focused(window);
+        let over = SharedString::from(format!("quantity-{at}"));
+        let x = div().child("x").when(typing, |x| x.invisible()).group_hover(over.clone(), |style| style.invisible());
+        let steps = steps
+            .absolute()
+            .left_0()
+            .when(!typing, |steps| steps.invisible())
+            .group_hover(over.clone(), |style| style.visible());
+        let times = div().relative().flex().items_center().child(x).child(steps);
+        let spinner = div()
+            .id(("quantity", key))
+            .flex()
+            .items_center()
+            .gap(u(4.0))
+            .px(u(6.0))
+            .py(u(5.0))
+            .border_1()
+            .border_color(theme::alpha(0, 0.0))
+            .group(over)
+            .hover(|style| style.border_color(rgb(theme::SPINNER_EDGE)))
+            .when(typing, |style| style.bg(rgb(theme::SPINNER_FOCUS)).border_color(rgb(theme::SPINNER_FOCUS_EDGE)))
+            .child(field)
+            .child(times);
         let remove = div()
             .id(("remove", key))
+            .tab_index(0)
+            .focus_visible(|style| outline(style).opacity(1.0))
             .opacity(0.6)
             .hover(|style| style.opacity(1.0))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -399,7 +558,8 @@ impl Bay {
                 fits,
                 |grab| {
                     grab.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                        if event.click_count() == 2 {
+                        // Enter fits it; with the pointer it takes a double click.
+                        if event.click_count() == 2 || matches!(event, ClickEvent::Keyboard(_)) {
                             this.fit(stack, cx);
                         }
                     }))
@@ -417,29 +577,24 @@ impl Bay {
             .h(u(if is_drone { 64.0 } else { 32.0 }))
             .px(u(8.0))
             .hover(|style| style.bg(rgb(theme::BAY_HOVER)))
-            .child(
-                div()
-                    .min_w(u(if is_drone { 52.0 } else { 62.0 }))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(u(4.0))
-                    .child(steps)
-                    .child(format!("{quantity} x")),
-            )
+            .child(div().min_w(u(if is_drone { 52.0 } else { 62.0 })).flex().justify_end().child(spinner))
             .child(self.stack_icon(stack, grab("stored-icon")))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .child(
-                        grab("stored-name").flex().when(!is_drone, |name| name.justify_center()).child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .when(mutated_from.is_some(), |name| name.text_color(rgb(theme::MUTATED)))
-                                .child(name),
-                        ),
+                        grab("stored-name")
+                            .when(fits, |name| name.reach())
+                            .flex()
+                            .when(!is_drone, |name| name.justify_center())
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(mutated_from.is_some(), |name| name.text_color(rgb(theme::MUTATED)))
+                                    .child(name),
+                            ),
                     )
                     .when(is_drone, |column| column.child(self.active_drones(stack, cx))),
             )
@@ -479,7 +634,7 @@ impl Bay {
                 .size(u(13.0))
                 .bg(rgb(colour))
                 .when(index < open.max(active), |one| {
-                    one.on_click(cx.listener(move |this, _, _, cx| {
+                    one.reach().on_click(cx.listener(move |this, _, _, cx| {
                         this.edit(
                             move |current| match mutated_from {
                                 Some(base) => current.with_active_mutated_drones(base, to as usize),
@@ -496,7 +651,8 @@ impl Bay {
 }
 
 impl Render for Bay {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let counts = self.counts(window, cx);
         // It was let go elsewhere.
         if self.over.is_some() && !cx.has_active_drag() {
             self.over = None;
@@ -509,12 +665,21 @@ impl Render for Bay {
         let decimals = |value| number(value, 1, Rounding::Nearest);
         let toggle = div()
             .id("bay")
+            .track_focus(&self.button_focus)
+            .focus_visible(outline)
+            .child(measure(&self.button))
             .flex()
             .items_center()
             .gap(u(5.0))
             .line_height(u(16.0))
             .on_hover(cx.listener(|this, over, _, _| this.hovered = *over))
-            .on_click(cx.listener(|this, _, _, cx| this.set_open(!this.open, cx)))
+            .on_click(cx.listener(|this, event, window, cx| {
+                this.set_open(!this.open, cx);
+                // Into the list, which is drawn after all else.
+                if this.open && matches!(event, ClickEvent::Keyboard(_)) {
+                    window.focus(&this.panel_focus, cx);
+                }
+            }))
             .drag_over::<Dragged>(|style, _, _, _| style.bg(rgb(theme::BAY_HOVER)))
             .on_drag_move(cx.listener(|this, event, _, cx| this.drag_over(Surface::Button, event, cx)))
             .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| this.drop(*dragged, window, cx)))
@@ -540,6 +705,7 @@ impl Render for Bay {
             });
             let content = div()
                 .id("contents")
+                .track_focus(&self.panel_focus)
                 .occlude()
                 .max_h(u(480.0))
                 .overflow_y_scroll()
@@ -549,11 +715,8 @@ impl Render for Bay {
                 .on_mouse_down_out(close)
                 .on_drag_move(cx.listener(|this, event, _, cx| this.drag_over(Surface::List, event, cx)))
                 .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| this.drop(*dragged, window, cx)))
-                .child(self.contents(current, cx));
-            let panel = self.panel.clone();
-            let measure = canvas(move |bounds, _, _| panel.set(bounds), |_, (), _, _| {});
-            let content =
-                div().pb(u(4.0)).relative().child(content).child(measure.absolute().top_0().left_0().size_full());
+                .child(self.contents(current, &counts, window, cx));
+            let content = div().pb(u(4.0)).relative().child(content).child(measure(&self.panel));
             let anchored = anchored().anchor(Anchor::BottomLeft).snap_to_window().child(content);
             div().absolute().left_0().top_0().child(deferred(anchored))
         });

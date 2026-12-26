@@ -4,7 +4,7 @@ use fitting::{
     Fit, Game, Rack, RollKind, Simulation, Slot, State, Subject,
     format::{Rounding, number},
 };
-use gpui::{App, Div, Entity, Pixels, Point, Window, div, point, prelude::*, rgb};
+use gpui::{App, Bounds, Div, Entity, Pixels, Window, div, prelude::*, rgb};
 
 use super::{
     WHEEL,
@@ -30,19 +30,13 @@ pub fn press(session: &Entity<Session>, slot: Slot, back: bool, cx: &mut App) {
     });
 }
 
-/// From the pointer to where the window to mutate in starts, so it is beside the slot.
-const BESIDE_SLOT: (f32, f32) = (28.0, 20.0);
-
 /// Turns a module into its mutation at the base values, when it is none yet, and opens the window for it beside the
-/// pointer, towards the middle of the wheel.
-fn mutate(session: &Entity<Session>, slot: Slot, pointer: Point<Pixels>, window: &Window, cx: &mut App) {
-    let left = pointer.x > window.viewport_size().width * ((WHEEL.0 + UNITS / 2.0) / SIZE.0);
-    let side = if left { -BESIDE_SLOT.0 } else { BESIDE_SLOT.0 };
-    let unit = window.rem_size();
-    let at = point(pointer.x + unit * side, pointer.y - unit * BESIDE_SLOT.1);
+/// slot, towards the middle of the wheel.
+fn mutate(session: &Entity<Session>, slot: Slot, anchor: Bounds<Pixels>, window: &Window, cx: &mut App) {
+    let left = anchor.center().x > window.viewport_size().width * ((WHEEL.0 + UNITS / 2.0) / SIZE.0);
     session.update(cx, |session, cx| {
         session.edit(|current| with_base_roll(current, slot), cx);
-        cx.emit(Mutate { target: Mutating::Slot(slot), at, left });
+        cx.emit(Mutate { target: Mutating::Slot(slot), anchor, left });
     });
 }
 
@@ -65,8 +59,8 @@ fn unmutated(current: &Simulation, slot: Slot) -> Option<Fit> {
     current.with_mutation(index_of(current.fit(), slot)?, None)
 }
 
-/// Of a slot that was clicked at `pointer`.
-pub fn menu(session: &Entity<Session>, current: &Simulation, slot: Slot, pointer: Point<Pixels>) -> Vec<Entry> {
+/// Of a slot, which is at `anchor`.
+pub fn menu(session: &Entity<Session>, current: &Simulation, slot: Slot, anchor: Bounds<Pixels>) -> Vec<Entry> {
     let edit = |change: fn(&Simulation, Slot) -> Option<Fit>| {
         let session = session.clone();
         move |_: &mut Window, cx: &mut App| {
@@ -82,7 +76,7 @@ pub fn menu(session: &Entity<Session>, current: &Simulation, slot: Slot, pointer
     let side = if matches!(slot, Slot::Service(_)) { Side::Right } else { Side::Inward };
     let info = |label, type_id| {
         let subject = at.map_or(Subject::Type, Subject::Item);
-        info::entry(label, session, (type_id, subject), pointer, side)
+        info::entry(label, session, (type_id, subject), anchor, side)
     };
     let mut entries = vec![info("Show Info", content.type_id), Entry::Separator];
     if let Some(charge) = content.charge {
@@ -98,7 +92,7 @@ pub fn menu(session: &Entity<Session>, current: &Simulation, slot: Slot, pointer
         if game.can_mutate(base) && (item.mutation.is_none() || game.mutation_roll_of(item).is_some()) {
             let label = if item.mutation.is_some() { "Edit Mutation" } else { "Mutate" };
             let session = session.clone();
-            entries.push(Entry::new(label, move |window, cx| mutate(&session, slot, pointer, window, cx)));
+            entries.push(Entry::new(label, move |window, cx| mutate(&session, slot, anchor, window, cx)));
         }
         if item.mutation.is_some() {
             entries.push(Entry::new("Remove Mutation", edit(unmutated)));

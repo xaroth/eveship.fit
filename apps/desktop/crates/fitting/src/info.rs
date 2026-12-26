@@ -122,10 +122,17 @@ impl Simulation {
     /// charge when the new one takes it.
     pub fn with_swapped(&self, at: usize, type_id: i32) -> Option<Fit> {
         let before = self.fit().items.get(at)?;
-        if before.type_id == type_id || matches!(before.slot, Slot::DroneBay | Slot::FighterBay | Slot::Cargo) {
-            return None;
-        }
-        if matches!(before.slot, Slot::FighterTube(_)) {
+        let swappable = matches!(
+            before.slot,
+            Slot::High(_)
+                | Slot::Medium(_)
+                | Slot::Low(_)
+                | Slot::Rig(_)
+                | Slot::Service(_)
+                | Slot::Implant(_)
+                | Slot::Booster(_)
+        );
+        if before.type_id == type_id || !swappable {
             return None;
         }
         let mut fit = self.with_type(type_id, Some(before.slot))?;

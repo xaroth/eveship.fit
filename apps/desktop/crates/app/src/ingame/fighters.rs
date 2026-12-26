@@ -18,7 +18,7 @@ use crate::{
     layout::Shared,
     textures::{Paint, Source, Textures, render_image},
     theme,
-    ui::{Entry, texture, tip, tip_with, u},
+    ui::{Entry, Reach, outline, texture, tip, tip_with, u},
 };
 
 /// EVE draws five, those the ship does not have faded.
@@ -181,7 +181,7 @@ impl Fighters {
                     .id(("empty", key))
                     .child(texture("classes/shipui/fighters/fighteritemempty_up", SQUADRON))
                     .when(available, |empty| {
-                        empty.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                        empty.reach().cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                             this.shared.session.update(cx, |session, cx| session.browse(Slot::FighterBay, cx));
                         }))
                     }),
@@ -205,9 +205,12 @@ impl Fighters {
                 .text_color(rgb(theme::TEXT))
                 .opacity(if to.is_some() { 0.8 } else { 0.3 })
                 .when_some(to, |step, to| {
-                    step.hover(|style| style.opacity(1.0)).on_click(cx.listener(move |this, _, _, cx| {
-                        this.edit(move |current| current.with_squadron_size(index, to), cx);
-                    }))
+                    step.tab_index(0)
+                        .focus_visible(|style| outline(style).opacity(1.0))
+                        .hover(|style| style.opacity(1.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit(move |current| current.with_squadron_size(index, to), cx);
+                        }))
                 })
                 .child(label)
         };
@@ -223,6 +226,8 @@ impl Fighters {
             .child(step("more-fighters", "+", (quantity < size).then_some(quantity + 1)));
         let remove = div()
             .id(("remove-squadron", key))
+            .tab_index(0)
+            .focus_visible(|style| outline(style).opacity(1.0))
             .absolute()
             .right(u(4.0))
             .top(u(3.0))

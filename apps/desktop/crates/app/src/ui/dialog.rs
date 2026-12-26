@@ -3,17 +3,20 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FontWeight, Hsla, IntoElement, Render, SharedString, Subscription, Window,
-    div, prelude::*, relative, rgb,
+    Action, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, IntoElement, Render, SharedString, Subscription,
+    Window, div, prelude::*, relative, rgb,
 };
-use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
+use gpui_base::input::{IndentInline, Input, InputEditorStyle, InputEvent, InputState, OutdentInline};
 
 use super::{
     Overlays, action,
     overlays::{Run, close},
     u,
 };
-use crate::theme;
+use crate::{
+    root::{FocusNext, FocusPrevious},
+    theme,
+};
 
 /// The colours of a text field.
 pub fn editor_style() -> InputEditorStyle {
@@ -146,6 +149,11 @@ impl Render for Name {
     }
 }
 
+fn walk(action: Box<dyn Action>, window: &mut Window, cx: &mut App) {
+    cx.stop_propagation();
+    window.dispatch_action(action, cx);
+}
+
 pub fn field(input: impl IntoElement) -> Div {
     div()
         .px(u(8.0))
@@ -155,5 +163,8 @@ pub fn field(input: impl IntoElement) -> Div {
         .bg(rgb(theme::INPUT))
         // Not a relative one, with which a text area draws its first line too high.
         .line_height(u(18.0))
+        // A text area would indent, where on the website Tab moves on.
+        .capture_action(|_: &IndentInline, window, cx| walk(Box::new(FocusNext), window, cx))
+        .capture_action(|_: &OutdentInline, window, cx| walk(Box::new(FocusPrevious), window, cx))
         .child(input)
 }

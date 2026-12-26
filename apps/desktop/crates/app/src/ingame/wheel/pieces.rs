@@ -90,7 +90,7 @@ pub enum Sign {
     Module(i32),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     RemoveCharge,
     ChargeInfo,
@@ -101,7 +101,7 @@ pub enum Action {
 }
 
 /// What the pointer can press.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     Slot(Slot),
     /// One of the buttons of a slot.
@@ -190,6 +190,26 @@ fn actions(rack: Rack, content: &SlotContent) -> impl Iterator<Item = (u8, Actio
 
 fn action_place(rack: Rack, index: u8, place: u8) -> (f32, f32) {
     polar(slot_angle(rack, index), ACTION_RADIUS - f32::from(place) * ACTION_SIZE)
+}
+
+/// What the keys reach, with its middle and size: each slot with its buttons, and then the modes.
+pub fn targets(simulation: &Simulation) -> Vec<(Target, (f32, f32), f32)> {
+    let mut targets = Vec::new();
+    for (rack, index) in places(simulation) {
+        let slot = rack.slot(index);
+        let content = simulation.content(slot);
+        if index >= simulation.slots(rack) && content.is_none() {
+            continue;
+        }
+        targets.push((Target::Slot(slot), polar(slot_angle(rack, index), SLOT_RADIUS), SLOT_SIZE));
+        for (place, action) in content.iter().flat_map(|content| actions(rack, content)) {
+            targets.push((Target::Action(slot, action), action_place(rack, index, place), ACTION_SIZE));
+        }
+    }
+    for (mode, angle) in modes(simulation).zip(MODE_ANGLES) {
+        targets.push((Target::Mode(mode), polar(angle, MODE_RADIUS), MODE_SIZE));
+    }
+    targets
 }
 
 /// What is at a place in EVE's pixels from the middle of the wheel. The buttons are only there for the slot the

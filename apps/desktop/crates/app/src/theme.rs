@@ -26,6 +26,10 @@ pub const VIOLATION_SKILL: u32 = 0xff7f00;
 pub const VIOLATION_NOTICE: u32 = TEXT;
 
 pub const BAY_HOVER: u32 = 0x161f24;
+/// Around the count of a bay row, and while it is typed in.
+pub const SPINNER_EDGE: u32 = 0x161718;
+pub const SPINNER_FOCUS: u32 = 0x1a2629;
+pub const SPINNER_FOCUS_EDGE: u32 = 0x273437;
 pub const DRONE_BOX: u32 = 0x193036;
 pub const DRONE_BOX_OPEN: u32 = 0x2b4f59;
 pub const DRONE_BOX_EMPTY: u32 = 0x0d1213;

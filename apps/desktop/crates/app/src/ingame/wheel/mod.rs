@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use fitting::{Simulation, Slot, Subject};
 use gpui::{
-    Anchor, AnyElement, App, Bounds, ClickEvent, Context, Corners, DragMoveEvent, Entity, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, RenderImage, ScrollEvent, SharedString, Task, Window, anchored,
-    canvas as paint, deferred, div, point, prelude::*, px, rgb, size,
+    Anchor, AnyElement, App, Bounds, ClickEvent, Context, Corners, DragMoveEvent, Entity, FocusHandle, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, RenderImage, ScrollEvent, SharedString, Task, Window,
+    anchored, canvas as paint, deferred, div, point, prelude::*, px, rgb, size,
 };
 use rayon::prelude::*;
 
@@ -24,13 +24,14 @@ use crate::{
     layout::Shared,
     textures::Textures,
     theme,
-    ui::{Entry, bubble, u},
+    ui::{Entry, Reach, bubble, outline, u},
 };
 use hull::Hull;
 use pieces::{Action, Piece, Target};
 
 /// The wheel is laid out in EVE's pixels, of which it is this many wide.
 pub const UNITS: f32 = 572.0;
+const HULL_INSET: f32 = 86.0;
 
 /// A piece as drawn for a size of the wheel.
 struct Baked {
@@ -57,6 +58,10 @@ pub struct Wheel {
     baked: HashMap<Piece, Baked>,
     baking: Option<Task<()>>,
     hover: Option<Target>,
+    /// Of what the keys reach.
+    keys: HashMap<Target, FocusHandle>,
+    /// The hover is where the keys are, and not where the pointer is.
+    keyed: bool,
     /// Where what the pointer carries would go, and whether as a copy.
     over: (Option<Onto>, bool),
     /// Where the pointer was, while it rotates the hull.
@@ -80,6 +85,8 @@ impl Wheel {
             baked: HashMap::new(),
             baking: None,
             hover: None,
+            keys: HashMap::new(),
+            keyed: false,
             over: (None, false),
             drag: None,
             bounds: Rc::default(),
@@ -177,28 +184,47 @@ impl Wheel {
         self.shared.session.update(cx, |session, cx| session.edit(change, cx));
     }
 
-    fn info(&self, slot: Slot, action: Action, pointer: Point<Pixels>, window: &Window, cx: &mut App) {
+    /// In the window, of a square around a place in EVE's pixels from the middle of the wheel.
+    fn square(&self, (x, y): (f32, f32), size: f32) -> Bounds<Pixels> {
+        let unit = self.side / UNITS;
+        let corner = point(px((x - size / 2.0) * unit), px((y - size / 2.0) * unit));
+        Bounds::new(self.bounds.get().center() + corner, gpui::size(px(size * unit), px(size * unit)))
+    }
+
+    /// Where a slot or one of its buttons is.
+    fn place(&self, current: &Simulation, target: Target) -> Bounds<Pixels> {
+        let found = pieces::targets(current).into_iter().find(|&(one, ..)| one == target);
+        found.map_or_else(Bounds::default, |(_, at, size)| self.square(at, size))
+    }
+
+    fn info(&self, slot: Slot, action: Action, window: &Window, cx: &mut App) {
         let Some(current) = self.shared.session.read(cx).simulation() else { return };
         let Some(content) = current.content(slot) else { return };
         let type_id = if action == Action::ChargeInfo { content.charge } else { Some(content.type_id) };
         let at = current.fit().items.iter().position(|item| item.slot == slot);
         if let Some((type_id, at)) = type_id.zip(at) {
-            info::show(&self.shared.session, (type_id, Subject::Item(at)), pointer, Side::Inward, window, cx);
+            let anchor = self.place(current, Target::Action(slot, action));
+            info::show(&self.shared.session, (type_id, Subject::Item(at)), anchor, Side::Inward, window, cx);
         }
     }
 
     fn click(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match self.target(event.position(), cx) {
-            Some(Target::Slot(slot)) => slot::press(&self.shared.session, slot, event.modifiers().shift, cx),
-            Some(Target::Action(slot, action)) => match action {
+        if let Some(target) = self.target(event.position(), cx) {
+            self.act(target, event.modifiers().shift, window, cx);
+        }
+    }
+
+    fn act(&mut self, target: Target, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Target::Slot(slot) => slot::press(&self.shared.session, slot, back, cx),
+            Target::Action(slot, action) => match action {
                 Action::RemoveCharge => self.edit(|current| current.without_charge(slot), cx),
                 Action::Unfit => self.edit(|current| current.without(slot), cx),
                 Action::Power => self.edit(|current| slot::toggled_power(current, slot), cx),
-                Action::ChargeInfo | Action::Info => self.info(slot, action, event.position(), window, cx),
+                Action::ChargeInfo | Action::Info => self.info(slot, action, window, cx),
                 Action::Module => {}
             },
-            Some(Target::Mode(mode)) => self.edit(|current| Some(current.with_mode(mode)), cx),
-            None => {}
+            Target::Mode(mode) => self.edit(|current| Some(current.with_mode(mode)), cx),
         }
     }
 
@@ -213,14 +239,15 @@ impl Wheel {
         };
         let entries = match self.target(event.position, cx) {
             Some(Target::Slot(slot) | Target::Action(slot, _)) => {
-                slot::menu(&self.shared.session, current, slot, event.position)
+                slot::menu(&self.shared.session, current, slot, self.place(current, Target::Slot(slot)))
             }
             None if self.over_hull(event.position) => vec![
                 info::entry(
                     "Show Info",
                     &self.shared.session,
                     (current.fit().ship.type_id, Subject::Hull),
-                    event.position,
+                    // As large as what the website takes to be the hull.
+                    self.square((0.0, 0.0), UNITS - 2.0 * HULL_INSET),
                     Side::Right,
                 ),
                 Entry::Separator,
@@ -275,11 +302,43 @@ impl Wheel {
             self.hull.update(cx, |hull, cx| hull.rotate(event.position - before, cx));
             return;
         }
+        self.keyed = false;
         let hover = self.target(event.position, cx);
         if hover != self.hover {
             self.hover = hover;
             cx.notify();
         }
+    }
+
+    /// Shows what the keys are on as the pointer would, and gives what they can reach, which is painted.
+    fn keys(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
+        let focused = self.keys.iter().find(|(_, focus)| focus.is_focused(window)).map(|(&target, _)| target);
+        match focused.filter(|_| window.last_input_was_keyboard()) {
+            Some(target) => (self.hover, self.keyed) = (Some(target), true),
+            None if std::mem::take(&mut self.keyed) => self.hover = None,
+            None => {}
+        }
+        let targets = self.shared.session.read(cx).simulation().map(pieces::targets).unwrap_or_default();
+        let unit = self.side / UNITS;
+        let keys = targets.into_iter().enumerate().map(|(index, (target, (x, y), size))| {
+            let focus = self.keys.entry(target).or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true));
+            div()
+                .id(("wheel-key", index))
+                .track_focus(focus)
+                .absolute()
+                .left(px((UNITS / 2.0 + x - size / 2.0) * unit))
+                .top(px((UNITS / 2.0 + y - size / 2.0) * unit))
+                .size(px(size * unit))
+                // A slot lights up as under the pointer.
+                .when(!matches!(target, Target::Slot(_)), |key| key.focus_visible(outline))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    // Those of the pointer are the wheel's.
+                    if matches!(event, ClickEvent::Keyboard(_)) {
+                        this.act(target, false, window, cx);
+                    }
+                }))
+        });
+        keys.collect()
     }
 
     fn scroll(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
@@ -291,7 +350,8 @@ impl Wheel {
 }
 
 impl Render for Wheel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let keys = self.keys(window, cx);
         // It was let go elsewhere.
         if self.over.0.is_some() && !cx.has_active_drag() {
             self.over = (None, false);
@@ -342,6 +402,7 @@ impl Render for Wheel {
             .on_scroll(cx.listener(|this, event, window, cx| this.scroll(event, window, cx)))
             .child(self.hull.clone())
             .child(pieces.absolute().top_0().left_0().size_full())
+            .children(keys)
             .child(self.views(cx))
             .children(self.notice(cx))
             .children(self.tooltip(cx))
@@ -415,6 +476,7 @@ impl Wheel {
                 .text_color(gpui::rgb(if shown { theme::TEXT } else { theme::MUTED }))
                 .when(shown, |view| view.bg(theme::alpha(theme::BUTTON_ACTIVE_EDGE, 0.45)))
                 .cursor_pointer()
+                .reach()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.hull.update(cx, |hull, cx| hull.set_rotates(rotates, cx));
                     cx.notify();

@@ -34,7 +34,7 @@ impl Dragged {
             (Self::Type(type_id), Some(onto)) => session.try_type(type_id, onto.slot(), cx),
             (Self::Stored(bay, type_id), Some(onto)) if !copy => session.try_stored(bay, type_id, onto.slot(), cx),
             (Self::Stored(_, type_id), Some(onto)) => session.try_type(type_id, onto.slot(), cx),
-            (Self::Item(at, type_id), Some(onto)) => session.try_item(at, type_id, onto.slot(), cx),
+            (Self::Item(at, type_id), Some(onto)) => session.try_item(at, type_id, onto.slot(), copy, cx),
             (Self::Slot(from, _), Some(Onto::Slot(to))) => {
                 session.preview(|current| current.with_moved(from, to, copy), cx);
             }
@@ -49,7 +49,7 @@ impl Dragged {
             (Self::Type(type_id), onto) => session.fit_type(type_id, onto.slot(), cx),
             (Self::Stored(bay, type_id), onto) if !copy => session.fit_stored(bay, type_id, onto.slot(), cx),
             (Self::Stored(_, type_id), onto) => session.fit_type(type_id, onto.slot(), cx),
-            (Self::Item(at, type_id), onto) => session.fit_item(at, type_id, onto.slot(), cx),
+            (Self::Item(at, type_id), onto) => session.fit_item(at, type_id, onto.slot(), copy, cx),
             (Self::Slot(from, _), Onto::Slot(to)) => session.edit(|current| current.with_moved(from, to, copy), cx),
             (Self::Slot(from, _), Onto::Hull) => session.edit(|current| current.without(from), cx),
         }

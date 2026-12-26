@@ -5,7 +5,7 @@ use super::{Browser, Listing};
 use crate::{
     textures::{Paint, Source},
     theme,
-    ui::{icon, texture, tip, u},
+    ui::{Reach, icon, texture, tip, u},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +117,7 @@ impl Toggle {
         let edge = if self.pressed { rgb(theme::BUTTON_ACTIVE_EDGE) } else { theme::alpha(0, 0.0) };
         div()
             .id(self.id)
+            .when(self.on, |toggle| toggle.reach())
             .relative()
             .size(u(32.0))
             .flex()

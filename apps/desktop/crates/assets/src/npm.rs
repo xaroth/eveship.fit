@@ -66,13 +66,22 @@ impl Package {
 
     /// Asks npm for the newest version; nothing when that is the one cached.
     pub fn check(&self, cache: &Path) -> Result<Option<Download>> {
-        self.start_download(cache).with_context(|| format!("could not download @eveshipfit/{}", self.name))
+        self.start_download(cache, None).with_context(|| format!("could not download @eveshipfit/{}", self.name))
     }
 
-    fn start_download(&self, cache: &Path) -> Result<Option<Download>> {
+    /// As `check`, for one version; offline when that is the one cached.
+    pub fn check_version(&self, cache: &Path, version: &str) -> Result<Option<Download>> {
+        if self.cached_version(&cache.join(self.name)).as_deref() == Some(version) {
+            return Ok(None);
+        }
+        let download = self.start_download(cache, Some(version));
+        download.with_context(|| format!("could not download @eveshipfit/{} {version}", self.name))
+    }
+
+    fn start_download(&self, cache: &Path, pinned: Option<&str>) -> Result<Option<Download>> {
         let root = cache.join(self.name);
         let url = format!("https://registry.npmjs.org/@eveshipfit/{}", self.name);
-        let packument: Packument = serde_json::from_reader(
+        let mut packument: Packument = serde_json::from_reader(
             agent(CHECK_TIMEOUT)
                 .get(&url)
                 .header("Accept", "application/vnd.npm.install-v1+json")
@@ -80,8 +89,15 @@ impl Package {
                 .into_body()
                 .into_reader(),
         )?;
-        let (version, dist) =
-            newest(packument, self.major).with_context(|| format!("no version {}.x is published", self.major))?;
+        let (version, dist) = match pinned {
+            Some(version) => {
+                let found = packument.versions.remove(version).context("the version is not published")?;
+                (version.to_owned(), found.dist)
+            }
+            None => {
+                newest(packument, self.major).with_context(|| format!("no version {}.x is published", self.major))?
+            }
+        };
         if self.cached_version(&root).as_ref() == Some(&version) {
             return Ok(None);
         }

@@ -104,6 +104,16 @@ impl Assets {
     }
 }
 
+/// `sde.dat` and `names.dat` of exactly `version`, downloaded when missing. Blocks. Only this version is kept in `dir`,
+/// so it cannot be the folder of `Assets`.
+pub fn pinned_sde(dir: &Path, version: &str) -> Result<(Vec<u8>, Vec<u8>)> {
+    if let Some(download) = SDE.check_version(dir, version)? {
+        download.finish(&Progress::default())?;
+    }
+    let files = SDE.cached(dir).context("the download is incomplete")?;
+    Ok((read(&files.dir.join("sde.dat"))?, read(&files.dir.join("names.dat"))?))
+}
+
 fn in_parallel<T: Send, R: Send>(
     items: impl IntoIterator<Item = T>,
     run: impl Fn(T) -> Result<R> + Sync,

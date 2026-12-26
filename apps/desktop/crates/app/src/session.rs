@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use fitting::{Character, Fit, Game, History, Simulation, Slot, Subject};
-use gpui::{Bounds, Context, EventEmitter, Pixels, Point, SharedString, Task};
+use gpui::{Bounds, Context, EventEmitter, Pixels, SharedString, Task};
 
 use crate::{damage_profiles::DamageProfiles, data::Data, saved::Saved, textures};
 
@@ -49,22 +49,22 @@ pub enum Mutating {
     Cargo { at: usize, base: i32 },
 }
 
-/// Asks for the window to mutate in, with its top at a point; with `left`, it goes left of it.
+/// Asks for the window to mutate in, beside what asked for it; with `left`, it goes left of it.
 #[derive(Clone, Copy, Debug)]
 pub struct Mutate {
     pub target: Mutating,
-    pub at: Point<Pixels>,
+    pub anchor: Bounds<Pixels>,
     pub left: bool,
 }
 
 impl EventEmitter<Mutate> for Session {}
 
-/// Asks to show what a type is, with the top of the card at a point; with `left`, it goes left of it.
+/// Asks to show what a type is, beside what asked for it; with `left`, the card goes left of it.
 #[derive(Clone, Copy, Debug)]
 pub struct ShowInfo {
     pub type_id: i32,
     pub subject: Subject,
-    pub at: Point<Pixels>,
+    pub anchor: Bounds<Pixels>,
     pub left: bool,
 }
 
@@ -240,15 +240,15 @@ impl Session {
         self.fit_or_tell(type_id, |current| current.with_type_from(bay, type_id, target), cx);
     }
 
-    /// As `try_stored`, with a mutated item, by its place in the fit and its type.
-    pub fn try_item(&mut self, at: usize, type_id: i32, target: Option<Slot>, cx: &mut Context<Self>) {
-        self.preview(|current| current.with_bay_item(at, target), cx);
+    /// As `try_stored`, with a mutated item, by its place in the fit and its type; with `keep`, it also stays.
+    pub fn try_item(&mut self, at: usize, type_id: i32, target: Option<Slot>, keep: bool, cx: &mut Context<Self>) {
+        self.preview(|current| current.with_bay_item(at, target, keep), cx);
         self.hold_notice(self.refusal(type_id), cx);
     }
 
     /// As `fit_stored`, with a mutated item.
-    pub fn fit_item(&mut self, at: usize, type_id: i32, target: Option<Slot>, cx: &mut Context<Self>) {
-        self.fit_or_tell(type_id, |current| current.with_bay_item(at, target), cx);
+    pub fn fit_item(&mut self, at: usize, type_id: i32, target: Option<Slot>, keep: bool, cx: &mut Context<Self>) {
+        self.fit_or_tell(type_id, |current| current.with_bay_item(at, target, keep), cx);
     }
 
     /// Says why a type does not fit, until told `None`.

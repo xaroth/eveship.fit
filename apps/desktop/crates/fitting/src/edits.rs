@@ -224,7 +224,8 @@ impl Simulation {
 
     /// Into the cargo, without the charge it holds.
     pub fn with_unfit_to_cargo(&self, slot: Slot) -> Option<Fit> {
-        self.with_removed(|item| item.slot == slot, true)
+        // A structure's service module does not go in the cargo.
+        self.with_removed(|item| item.slot == slot && !matches!(slot, Slot::Service(_)), true)
     }
 
     /// Into the fighter bay.
@@ -232,6 +233,17 @@ impl Simulation {
         let mut fit = self.without(Slot::FighterTube(tube))?;
         let squadron = self.item(Slot::FighterTube(tube))?.clone();
         stack(&mut fit, FitItem { slot: Slot::FighterBay, state: State::Offline, ..squadron });
+        Some(fit)
+    }
+
+    /// As `with_unfit_to_cargo` and `with_unloaded`, but it also stays where it is.
+    pub fn with_copied_to_bay(&self, slot: Slot, bay: Slot) -> Option<Fit> {
+        if matches!(slot, Slot::Service(_)) || (bay == Slot::FighterBay && !matches!(slot, Slot::FighterTube(_))) {
+            return None;
+        }
+        let copied = FitItem { slot: bay, charge: None, state: State::Offline, ..self.item(slot)?.clone() };
+        let mut fit = self.fit().clone();
+        stack(&mut fit, copied);
         Some(fit)
     }
 
@@ -263,7 +275,8 @@ impl Simulation {
             return None;
         }
         if keep {
-            for item in removed {
+            // The website unfits from the last item up, which is the order they get in the cargo.
+            for item in removed.into_iter().rev() {
                 stack(&mut fit, FitItem { slot: Slot::Cargo, charge: None, state: State::Offline, ..item });
             }
         }
@@ -295,16 +308,24 @@ impl Simulation {
 
     /// As `with_type_from`, for the item of a bay at a place in the fit, so that a mutated one keeps its roll: a module
     /// goes where its base type would, and a drone into the drone bay.
-    pub fn with_bay_item(&self, at: usize, target: Option<Slot>) -> Option<Fit> {
+    pub fn with_bay_item(&self, at: usize, target: Option<Slot>, keep: bool) -> Option<Fit> {
         let item = self.fit().items.get(at).filter(|item| is_bay(item.slot))?;
         let bay = item.slot;
-        let Some(mutation) = &item.mutation else { return self.with_type_from(bay, item.type_id, target) };
+        let Some(mutation) = &item.mutation else {
+            return if keep {
+                self.with_type(item.type_id, target)
+            } else {
+                self.with_type_from(bay, item.type_id, target)
+            };
+        };
         let placement = self.game().placement(mutation.base)?;
         if target == Some(bay) {
             return None;
         }
         let mut left = self.fit().clone();
-        left.items[at].quantity -= 1;
+        if !keep {
+            left.items[at].quantity -= 1;
+        }
         let mut moved = FitItem { quantity: 1, ..item.clone() };
         match placement {
             Placement::DroneBay if bay != Slot::DroneBay => {
@@ -324,6 +345,10 @@ impl Simulation {
                 moved.state = State::Active;
                 match left.items.iter().position(|item| item.slot == slot) {
                     Some(there) => {
+                        // The unmutated type leaves its state behind.
+                        if (left.items[there].type_id, left.items[there].quantity) == (mutation.base, 1) {
+                            moved.state = left.items[there].state;
+                        }
                         let replaced = std::mem::replace(&mut left.items[there], moved);
                         stack(&mut left, FitItem { slot: bay, charge: None, state: State::Offline, ..replaced });
                     }
@@ -373,12 +398,14 @@ impl Simulation {
     }
 
     pub fn with_name(&self, name: &str) -> Fit {
-        Fit { name: Some(name.to_owned()).filter(|name| !name.is_empty()), ..self.fit().clone() }
+        Fit { name: Some(name.to_owned()), ..self.fit().clone() }
     }
 
     pub fn with_mode(&self, mode: i32) -> Fit {
         let mut fit = self.fit().clone();
-        fit.ship.mode = Some(mode);
+        if self.game().modes(fit.ship.type_id).contains(&mode) {
+            fit.ship.mode = Some(mode);
+        }
         fit
     }
 }

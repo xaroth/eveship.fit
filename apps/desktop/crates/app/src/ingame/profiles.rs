@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use fitting::DamageProfile;
 use gpui::{
-    Bounds, Context, Entity, IntoElement, Pixels, Render, SharedString, Subscription, Window, canvas, div, point,
-    prelude::*, px, relative, rgb,
+    Bounds, ClickEvent, Context, Entity, IntoElement, Pixels, Render, SharedString, Subscription, Window, canvas, div,
+    point, prelude::*, px, relative, rgb,
 };
 use gpui_base::input::{Input, InputEvent, InputState};
 
@@ -15,7 +15,7 @@ use crate::{
     layout::Shared,
     session::Session,
     theme,
-    ui::{action, dialog, overlays::close, texture, tip, u},
+    ui::{Reach, action, dialog, overlays::close, texture, tip, u},
 };
 
 const UNIFORM_NAME: &str = "Uniform";
@@ -79,6 +79,7 @@ impl Render for Picker {
         let place = canvas(move |place, _, _| bounds.set(place), |_, (), _, _| ());
         div()
             .id("damage-profile")
+            .reach()
             .relative()
             .flex()
             .items_center()
@@ -86,10 +87,10 @@ impl Render for Picker {
             .capture_any_mouse_down(
                 cx.listener(|this, _, _, cx| this.was_open = this.shared.overlays.read(cx).has_popup()),
             )
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(|this, event, window, cx| {
                 // The header would close the section.
                 cx.stop_propagation();
-                if this.was_open {
+                if this.was_open && matches!(event, ClickEvent::Mouse(_)) {
                     return;
                 }
                 let bounds = this.bounds.get();
@@ -119,6 +120,8 @@ fn pick(shared: &Shared, index: usize, label: SharedString, name: Option<String>
     let shared = shared.clone();
     item()
         .id(("pick", index))
+        .tab_index(0)
+        .focus_visible(hovered)
         .hover(hovered)
         .flex_1()
         .min_w_0()
@@ -139,6 +142,8 @@ impl Render for Menu {
             let (shared, editing) = (self.shared.clone(), one.clone());
             let edit = item()
                 .id(("edit", index))
+                .tab_index(0)
+                .focus_visible(|style| hovered(style).opacity(1.0))
                 .flex_none()
                 .opacity(0.6)
                 .hover(|style| hovered(style).opacity(1.0))
@@ -151,6 +156,8 @@ impl Render for Menu {
         let shared = self.shared.clone();
         let new = item()
             .id("new-profile")
+            .tab_index(0)
+            .focus_visible(hovered)
             .hover(hovered)
             .child("New profile…")
             .on_click(move |_, window, cx| Form::open(&shared, None, window, cx));

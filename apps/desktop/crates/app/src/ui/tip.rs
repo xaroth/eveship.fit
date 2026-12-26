@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, App, Div, ElementId, IntoElement, RenderOnce, SharedString, Window, anchored, deferred, div,
-    prelude::*, px, relative, rgb,
+    Anchor, AnyElement, App, Div, ElementId, IntoElement, RenderOnce, ScrollHandle, SharedString, Window, anchored,
+    deferred, div, point, prelude::*, px, relative, rgb,
 };
 
 use super::u;
@@ -43,18 +43,39 @@ pub fn tip_wide(
 
 impl RenderOnce for Tip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let hovered = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
-        let shown = *hovered.read(cx) && !cx.has_active_drag();
+        let state =
+            window.use_keyed_state(self.id.clone(), cx, |_, cx| (false, cx.focus_handle(), ScrollHandle::new()));
+        let (hovered, focus, scroll) = state.read(cx).clone();
+        // As on the website, also while the keys are on what it explains.
+        let focused = window.last_input_was_keyboard() && focus.contains_focused(window, cx);
+        let shown = (hovered || focused) && !cx.has_active_drag();
         let bubble = shown.then(|| {
+            // Only the bonuses of a ship are ever higher than this.
+            let highest = u(500.0).to_pixels(window.rem_size()).min(window.viewport_size().height * 0.6);
             let content = (self.content)(window, cx);
+            let content =
+                div().id("tip-scroll").max_h(highest).overflow_y_scroll().track_scroll(&scroll).child(content);
+            let content = content.into_any_element();
             if self.wide { framed(content) } else { framed(content).max_w(u(320.0)) }
         });
+        let tip = state.clone();
         div()
             .id(self.id)
+            .track_focus(&focus)
+            // The pointer cannot reach the tooltip, so the wheel over its anchor scrolls it.
+            .on_scroll(move |event, window, cx| {
+                let (offset, most) = (scroll.offset(), scroll.max_offset().y);
+                let to = (offset.y + event.delta.pixel_delta(window.line_height()).y).clamp(-most, px(0.0));
+                if shown && to != offset.y {
+                    scroll.set_offset(point(offset.x, to));
+                    cx.stop_propagation();
+                    tip.update(cx, |_, cx| cx.notify());
+                }
+            })
             .relative()
             .flex_none()
             .on_hover(move |over, _, cx| {
-                hovered.update(cx, |hovered, cx| {
+                state.update(cx, |(hovered, ..), cx| {
                     *hovered = *over;
                     cx.notify();
                 });

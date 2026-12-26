@@ -2,12 +2,13 @@
 
 mod variations;
 
+use std::collections::HashMap;
+
 use fitting::format::{Rounding, number};
 use fitting::{Info, Place, Simulation, Slot, Subject};
 use gpui::{
-    Anchor, App, AppContext as _, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, MouseDownEvent,
-    Pixels, Point, Render, ScrollHandle, Task, Window, anchored, canvas, deferred, div, point, prelude::*, px,
-    relative, rgb,
+    App, AppContext as _, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, IntoElement, MouseDownEvent, Pixels,
+    Render, ScrollHandle, Subscription, Task, Window, canvas, deferred, div, point, prelude::*, px, relative, rgb,
 };
 
 use super::{WHEEL, wheel::UNITS};
@@ -17,7 +18,7 @@ use crate::{
     session::{Session, ShowInfo},
     textures::{Paint, Source},
     theme,
-    ui::{Entry, icon, scrollbar, texture, type_icon, u},
+    ui::{Entry, Reach, beside, icon, outline, scrollbar, texture, type_icon, u},
 };
 
 pub const ICON: &str = "icons/38_16_208";
@@ -25,10 +26,10 @@ pub const ICON: &str = "icons/38_16_208";
 /// Of the card, in EVE's pixels.
 const WIDTH: f32 = 330.0;
 const PADDING: f32 = 12.0;
-/// From the pointer to where the card starts.
-const BESIDE: (f32, f32) = (20.0, 16.0);
+/// Between the card and what it is beside.
+const GAP: f32 = 8.0;
 
-/// Which side of the pointer the card goes.
+/// Which side of what asked for it the card goes.
 #[derive(Clone, Copy, Debug)]
 pub enum Side {
     Left,
@@ -37,11 +38,11 @@ pub enum Side {
     Inward,
 }
 
-/// Asks for the card beside the pointer.
+/// Asks for the card beside `anchor`.
 pub fn show(
     session: &Entity<Session>,
     (type_id, subject): (i32, Subject),
-    pointer: Point<Pixels>,
+    anchor: Bounds<Pixels>,
     side: Side,
     window: &Window,
     cx: &mut App,
@@ -50,24 +51,21 @@ pub fn show(
     let left = match side {
         Side::Left => true,
         Side::Right => false,
-        Side::Inward => pointer.x > middle,
+        Side::Inward => anchor.center().x > middle,
     };
-    let unit = window.rem_size();
-    let side = if left { -BESIDE.0 } else { BESIDE.0 };
-    let at = point(pointer.x + unit * side, pointer.y - unit * BESIDE.1);
-    session.update(cx, |_, cx| cx.emit(ShowInfo { type_id, subject, at, left }));
+    session.update(cx, |_, cx| cx.emit(ShowInfo { type_id, subject, anchor, left }));
 }
 
-/// The menu entry that does the same, at where the menu was opened.
+/// The menu entry that does the same.
 pub fn entry(
     label: &'static str,
     session: &Entity<Session>,
     what: (i32, Subject),
-    pointer: Point<Pixels>,
+    anchor: Bounds<Pixels>,
     side: Side,
 ) -> Entry {
     let session = session.clone();
-    Entry::new(label, move |window, cx| show(&session, what, pointer, side, window, cx)).icon(ICON)
+    Entry::new(label, move |window, cx| show(&session, what, anchor, side, window, cx)).icon(ICON)
 }
 
 /// A slot as EVE names it, like "Mid Slot 2".
@@ -102,6 +100,8 @@ pub struct Card {
     variations: Vec<(String, Vec<i32>)>,
     /// The variation the pointer is on.
     hovered: Option<i32>,
+    /// Of the variations, for the keys.
+    keys: HashMap<i32, (FocusHandle, [Subscription; 2])>,
     scroll: ScrollHandle,
     asking_price: Option<Task<()>>,
     focus: FocusHandle,
@@ -137,6 +137,7 @@ impl Card {
             tab: Tab::Attributes,
             variations: Vec::new(),
             hovered: None,
+            keys: HashMap::new(),
             scroll: ScrollHandle::new(),
             asking_price: None,
             focus,
@@ -168,6 +169,7 @@ impl Card {
 
     fn about(&mut self, type_id: i32, cx: &mut Context<Self>) {
         self.asked.type_id = type_id;
+        self.keys.clear();
         let game = self.shared.session.read(cx).game();
         self.variations = game.map(|game| game.variations(type_id)).unwrap_or_default();
         let clients = self.shared.clients.clone();
@@ -220,6 +222,7 @@ impl Card {
             let selected = shown == tab;
             div()
                 .id(id)
+                .reach()
                 .relative()
                 .pt(u(4.0))
                 .pb(u(6.0))
@@ -297,7 +300,7 @@ impl Render for Card {
         let tab = if has_variations { self.tab } else { Tab::Attributes };
         let rows = match tab {
             Tab::Attributes => Self::attributes(&info),
-            Tab::Variations => self.variation_rows(&info, cx),
+            Tab::Variations => self.variation_rows(&info, window, cx),
         };
         let header = self.header(name, &info, cx);
 
@@ -306,6 +309,8 @@ impl Render for Card {
             canvas(move |bounds, _, cx| popup.update(cx, |session, _| session.popup = bounds), |_, (), _, _| {});
         let close = div()
             .id("info-close")
+            .tab_index(0)
+            .focus_visible(|style| outline(style).opacity(1.0))
             .absolute()
             .right(u(8.0))
             .top(u(8.0))
@@ -355,8 +360,8 @@ impl Render for Card {
             .child(self.tabs(tab, cx))
             .child(list)
             .child(close);
-        let corner = if self.asked.left { Anchor::TopRight } else { Anchor::TopLeft };
-        let anchored = anchored().anchor(corner).position(self.asked.at).snap_to_window_with_margin(px(8.0));
-        div().absolute().child(deferred(anchored.child(card)).with_priority(1))
+        let gap = window.rem_size() * GAP;
+        let card = beside(self.asked.anchor, self.asked.left, gap, card);
+        div().absolute().child(deferred(card).with_priority(1))
     }
 }
