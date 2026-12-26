@@ -21,9 +21,13 @@ pub fn save_current(shared: &Shared, window: &mut Window, cx: &mut App) {
         save(shared, fit, cx);
         return;
     }
-    let to = shared.clone();
+    let (to, tab) = (shared.clone(), shared.session.read(cx).tabs().active().id);
     let submit = move |name: SharedString, _: &mut Window, cx: &mut App| {
-        to.session.update(cx, |session, cx| session.edit(|current| Some(current.with_name(&name)), cx));
+        to.session.update(cx, |session, cx| {
+            // A killmail that arrived late can have opened another.
+            session.change_tabs(|tabs| tabs.show(tab), cx);
+            session.edit(|current| Some(current.with_name(&name)), cx);
+        });
         let fit = to.session.read(cx).simulation().map(|simulation| simulation.fit().clone());
         if let Some(fit) = fit {
             save(&to, fit, cx);

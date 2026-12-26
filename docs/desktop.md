@@ -100,7 +100,8 @@ apps/desktop/crates/
   online/     ESI killmails and market prices, zKillboard prices; no GPUI
   app/        GPUI
     data      opens the cached data, and follows updates
-    session   the open fit, its history and preview, and the saved fits
+    session   the fit that is shown and its preview, the saved fits and the damage profiles
+    tabs/     the open fits, each with its history, and the row of tabs
     layout    the layouts, and what they share
     placement moves and resizes the window, per platform
     clients   the services asked over the internet; tests replace them
@@ -112,19 +113,24 @@ apps/desktop/crates/
 `assets`, `fitting`, `hologram` and `online` do not know of each other; `app` connects them. Login gets a place when its
 milestone needs it.
 
+The open fits belong to the app and not to a layout. `Root` draws the row of tabs, and the layout below it. The `Session`
+gives a layout the fit of the active tab. It emits `Switched` when that becomes another tab, on which a layout closes what
+belongs to the fit before: cards, open bays, a name that is typed in. After an update of EVE's data or another damage
+profile, a hidden tab is calculated again when it is shown. The last 25 closed tabs can be opened again.
+
 Another layout is a folder next to `ingame/` and a case of `Layout`. It gets `Shared`: the session, how far the data is,
 and the menus and dialogs. Nothing outside `ingame/` knows of its views, so the window can change its layout while a fit is
 open. There is no setting for it while there is one layout.
 
 The `ingame` layout is in three parts. The item browser and the statistics are at the left and right edge of the window
-and as high as it; their lists scroll. The centre, with the wheel and all around it, is centred in the room between them.
+and as high as the room below the tabs; their lists scroll. The centre, with the wheel and all around it, is centred in the room between them.
 Both can be closed. It is drawn in EVE's pixels at two scales, both in `ingame/arrange.rs`:
 
-- The panels, and tooltips, menus, dialogs and cards: `min(1, window width / (shown panels + centre))`. It is the rem size
+- The panels, the row of tabs, and tooltips, menus, dialogs and cards: `min(1, window width / (shown panels + centre))`. It is the rem size
   of the window.
-- The centre: as large as fits the room left, at most 3. It is drawn with a rem size of its own.
+- The centre: as large as fits the room left beside the panels and below the tabs, at most 3. It is drawn with a rem size of its own.
 
-The smallest window is the centre at 0.6.
+The smallest window is the centre and the row of tabs at 0.6.
 
 Choices:
 
@@ -182,6 +188,11 @@ Aside from what milestones 3 to 5 still add:
 - Context menus cannot be opened with the keyboard, and the repair rate picker is walked with the arrows, not Tab.
 - Tab past the end of an open card or popover goes to the start of the window.
 - The editor of a mutated item and Show Info stay where they opened when the list under them scrolls.
+- Fits are open in tabs. A hull or a saved fit opens in the current tab, and with Ctrl or the middle button in a new one.
+  An import opens a new tab, unless the current one is empty. Tabs close without asking; a dot marks one with changes that
+  are not saved. The keys are Ctrl+T, Ctrl+W or Ctrl+F4, Ctrl+Shift+T to open a closed one again, Ctrl+Tab, Ctrl+Shift+Tab,
+  and Ctrl+1 to 8, with 9 for the last. On macOS it is Cmd, except for Ctrl+Tab. Tab does not reach the row.
+- Tabs are not opened again after a restart. This is a later idea.
 - The app has no page around the fitting window, so no character menu and no footer.
 - The panels are attached to the window. Closing one makes the window narrower by its width and opening one wider, with
   the centre staying where it is on the screen. A maximized or fullscreen window stays, and the centre takes or gives the

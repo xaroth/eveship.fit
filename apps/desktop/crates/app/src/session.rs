@@ -5,7 +5,7 @@ use anyhow::Result;
 use fitting::{Character, Fit, Game, History, RollKind, Simulation, Slot, Subject};
 use gpui::{Bounds, Context, EventEmitter, Pixels, SharedString, Task};
 
-use crate::{damage_profiles::DamageProfiles, data::Data, saved::Saved, textures};
+use crate::{damage_profiles::DamageProfiles, data::Data, saved::Saved, tabs::Tabs, textures};
 
 const NOTICE_TIME: Duration = Duration::from_secs(3);
 const SAVED_TIME: Duration = Duration::from_secs(2);
@@ -14,10 +14,10 @@ const SAVED_TIME: Duration = Duration::from_secs(2);
 pub struct Session {
     data: Option<Data>,
     character: Arc<Character>,
-    current: Option<Simulation>,
+    /// The open fits. All else here is of the one that is shown, or shared.
+    tabs: Tabs,
     /// What the fit would be, while the pointer is on something that changes it.
     preview: Option<Simulation>,
-    history: History,
     saved: Saved,
     profiles: DamageProfiles,
     /// The type the pointer is on in a list.
@@ -30,6 +30,11 @@ pub struct Session {
     /// Where the window to mutate in is, so what closes on a click elsewhere leaves those in it.
     pub popup: Bounds<Pixels>,
 }
+
+/// Another tab is shown, so what belongs to the one before closes.
+pub struct Switched;
+
+impl EventEmitter<Switched> for Session {}
 
 /// Asks to show what fits in a slot.
 pub struct Browse(pub Slot);
@@ -75,9 +80,8 @@ impl Session {
         Self {
             data: None,
             character: Arc::default(),
-            current: None,
+            tabs: Tabs::default(),
             preview: None,
-            history: History::default(),
             saved,
             profiles,
             hovered: None,
@@ -93,8 +97,9 @@ impl Session {
     pub fn set_data(&mut self, data: Data, cx: &mut Context<Self>) {
         self.character = Arc::new(data.game.all_skills());
         self.preview = None;
-        if let Some(current) = self.current.take() {
-            self.current = Some(self.simulate(&data.game, current.fit().clone()));
+        self.tabs.outdate_hidden();
+        if let Some(fit) = self.simulation().map(|current| current.fit().clone()) {
+            self.tabs.active_mut().simulation = Some(self.simulate(&data.game, fit));
         }
         let before = std::mem::replace(cx.default_global(), textures::Current(Some(data.textures.clone())));
         if let Some(before) = before.0 {
@@ -113,12 +118,12 @@ impl Session {
     }
 
     pub fn simulation(&self) -> Option<&Simulation> {
-        self.current.as_ref()
+        self.tabs.active().simulation.as_ref()
     }
 
     /// With what the pointer is on, if that changes the fit.
     pub fn shown(&self) -> Option<&Simulation> {
-        self.preview.as_ref().or(self.current.as_ref())
+        self.preview.as_ref().or(self.simulation())
     }
 
     pub fn is_preview(&self) -> bool {
@@ -126,7 +131,29 @@ impl Session {
     }
 
     pub fn history(&self) -> &History {
-        &self.history
+        &self.tabs.active().history
+    }
+
+    pub fn tabs(&self) -> &Tabs {
+        &self.tabs
+    }
+
+    /// Opens, closes, moves or shows tabs.
+    pub fn change_tabs(&mut self, change: impl FnOnce(&mut Tabs), cx: &mut Context<Self>) {
+        let before = self.tabs.active().id;
+        change(&mut self.tabs);
+        let shown = self.tabs.active();
+        if shown.id != before {
+            if let Some((data, fit)) = self.data.as_ref().zip(shown.fit()).filter(|_| shown.simulation.is_none()) {
+                let simulation = self.simulate(&data.game, fit.clone());
+                self.tabs.active_mut().simulation = Some(simulation);
+            }
+            self.hovered = None;
+            self.just_saved = None;
+            self.clear_preview(cx);
+            cx.emit(Switched);
+        }
+        self.changed(cx);
     }
 
     /// Goes up when the fit, the data or what is saved changes.
@@ -146,7 +173,7 @@ impl Session {
 
     fn set_current(&mut self, fit: Fit, cx: &mut Context<Self>) {
         if let Some(data) = &self.data {
-            self.current = Some(self.simulate(&data.game, fit));
+            self.tabs.active_mut().simulation = Some(self.simulate(&data.game, fit));
             self.preview = None;
             self.changed(cx);
         }
@@ -155,23 +182,33 @@ impl Session {
     pub fn open(&mut self, fit: Fit, cx: &mut Context<Self>) {
         self.set_current(fit, cx);
         // As the simulation has it, with a mode for a ship that needs one.
-        if let Some(current) = &self.current {
-            self.history.push(current.fit().clone());
+        let shown = self.tabs.active_mut();
+        if let Some(current) = &shown.simulation {
+            shown.history.push(current.fit().clone());
         }
     }
 
-    /// Opens a fit in any format; keeps the one that is open when it cannot be read.
+    pub fn open_in_new_tab(&mut self, fit: Fit, cx: &mut Context<Self>) {
+        self.change_tabs(Tabs::add, cx);
+        self.open(fit, cx);
+    }
+
+    /// Opens a fit in any format, in a new tab unless the one that is shown is empty.
     pub fn import(&mut self, text: &str, cx: &mut Context<Self>) -> Result<()> {
         if let Some(data) = &self.data {
             let fit = data.game.import(text, Character::default())?;
-            self.open(fit, cx);
+            if self.simulation().is_some() {
+                self.open_in_new_tab(fit, cx);
+            } else {
+                self.open(fit, cx);
+            }
         }
         Ok(())
     }
 
     /// Changes the open fit; nothing happens when the change gives nothing.
     pub fn edit(&mut self, change: impl FnOnce(&Simulation) -> Option<Fit>, cx: &mut Context<Self>) {
-        if let Some(fit) = self.current.as_ref().and_then(change) {
+        if let Some(fit) = self.simulation().and_then(change) {
             self.open(fit, cx);
         }
         self.hovered = None;
@@ -179,7 +216,7 @@ impl Session {
     }
 
     pub fn preview(&mut self, change: impl FnOnce(&Simulation) -> Option<Fit>, cx: &mut Context<Self>) {
-        let preview = self.current.as_ref().and_then(|current| Some(current.of(change(current)?)));
+        let preview = self.simulation().and_then(|current| Some(current.of(change(current)?)));
         if preview.is_some() || self.preview.is_some() {
             self.preview = preview;
             cx.notify();
@@ -192,7 +229,7 @@ impl Session {
     }
 
     pub fn go_to(&mut self, position: usize, cx: &mut Context<Self>) {
-        if let Some(fit) = self.history.go_to(position).cloned() {
+        if let Some(fit) = self.tabs.active_mut().history.go_to(position).cloned() {
             self.set_current(fit, cx);
         }
     }
@@ -256,7 +293,7 @@ impl Session {
         if self.refusal(type_id).is_some() {
             return self.tell_refusal(type_id, cx);
         }
-        let Some(current) = &self.current else { return };
+        let Some(current) = self.simulation() else { return };
         let game = current.game();
         let Some(&mutaplasmid) = game.mutaplasmids_of(type_id).first() else { return };
         let roll = game.roll_mutation(type_id, mutaplasmid, RollKind::Base);
@@ -292,7 +329,7 @@ impl Session {
     }
 
     fn refusal(&self, type_id: i32) -> Option<SharedString> {
-        Some(self.current.as_ref()?.refusal(type_id)?.to_string().into())
+        Some(self.simulation()?.refusal(type_id)?.to_string().into())
     }
 
     fn hold_notice(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) {
@@ -310,7 +347,7 @@ impl Session {
     /// Changes the open fit to what a pasted mutated module or drone makes of it. Nothing for other text, and `false`
     /// for one that does not fit.
     pub fn paste_mutation(&mut self, text: &str, cx: &mut Context<Self>) -> Option<bool> {
-        let current = self.current.as_ref()?;
+        let current = self.simulation()?;
         let roll = current.game().parse_mutation_text(text)?;
         let fit = current.with_mutated(&roll, None).map(|(fit, _)| fit);
         let fits = fit.is_some();
@@ -333,8 +370,10 @@ impl Session {
     /// Picks, saves or removes a damage profile; like the character, not an edit of the fit.
     pub fn change_profiles(&mut self, change: impl FnOnce(&mut DamageProfiles), cx: &mut Context<Self>) {
         change(&mut self.profiles);
-        if let Some(current) = &self.current {
-            self.current = Some(self.simulate(current.game(), current.fit().clone()));
+        self.tabs.outdate_hidden();
+        if let Some(current) = self.simulation() {
+            let simulation = self.simulate(current.game(), current.fit().clone());
+            self.tabs.active_mut().simulation = Some(simulation);
             self.preview = None;
         }
         self.changed(cx);

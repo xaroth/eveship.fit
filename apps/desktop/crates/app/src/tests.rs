@@ -22,7 +22,10 @@ use crate::{
     },
     layout::{Layout, Shared},
     root::{self, Dirs, Root},
+    tabs::row::HEIGHT,
 };
+
+mod tabs;
 
 const RIFTER: &str = include_str!("../../fitting/tests/rifter.eft");
 
@@ -274,13 +277,13 @@ impl Drop for Driver {
     }
 }
 
-const SEARCH: Point<Pixels> = Point { x: px(200.0), y: px(TOP + 48.0) };
+const SEARCH: Point<Pixels> = Point { x: px(200.0), y: px(HEIGHT + TOP + 48.0) };
 /// The count of the only row in the cargo.
-const COUNT: Point<Pixels> = Point { x: px(470.0), y: px(535.0) };
+const COUNT: Point<Pixels> = Point { x: px(470.0), y: px(HEIGHT + 535.0) };
 /// The first row of the list in the item browser.
-const FIRST_ROW: Point<Pixels> = Point { x: px(120.0), y: px(TOP + 120.0) };
+const FIRST_ROW: Point<Pixels> = Point { x: px(120.0), y: px(HEIGHT + TOP + 120.0) };
 /// The top of that row, in pixels of the screenshot divided by its scale.
-const LIST: u32 = TOP as u32 + 108;
+const LIST: u32 = (HEIGHT + TOP) as u32 + 108;
 /// The middles of the tabs that show and hide the panels, in the centre block.
 const BROWSER_TAB: (f32, f32) = (30.0, 173.0);
 const STATISTICS_TAB: (f32, f32) = (660.0, 215.0);
@@ -316,7 +319,7 @@ fn shows_a_fit_and_follows_the_mouse() {
     driver.settle();
     // The history has one fit more, below the wheel.
     let again = driver.screenshot("app-again");
-    let wheel = |shot: &image::RgbaImage| image::imageops::crop_imm(shot, 468, 29, 572, 560).to_image();
+    let wheel = |shot: &image::RgbaImage| image::imageops::crop_imm(shot, 468, HEIGHT as u32 + 29, 572, 560).to_image();
     assert!(wheel(&again) == wheel(&opened), "the fit is the same as before, and does not look it");
 
     let (from, to) = (driver.on_wheel((0.0, 0.0)), driver.on_wheel((100.0, 30.0)));
@@ -371,7 +374,7 @@ fn builds_a_fit_from_the_item_browser() {
     driver.drag(FIRST_ROW, low);
     driver.settle();
     driver.screenshot("app-drag-module");
-    let elsewhere = point(px(1200.0), px(600.0));
+    let elsewhere = point(px(1200.0), px(HEIGHT + 600.0));
     driver.move_to(elsewhere, true);
     driver.drop(elsewhere);
     assert_eq!(driver.type_in(Slot::Low(1)), None);
@@ -410,7 +413,7 @@ fn works_with_every_rack() {
         driver.settle();
         driver.screenshot(&format!("app-{}", ship.to_lowercase()));
     }
-    let service = point(px(586.0), px(634.0));
+    let service = point(px(586.0), px(HEIGHT + 634.0));
     driver.move_to(service, false);
     driver.settle();
     driver.screenshot("app-service");
@@ -428,7 +431,7 @@ fn renames_and_saves_a_fit() {
     let mut driver = Driver::start("tour");
     driver.settle();
     let none = Modifiers::default();
-    let at = |x: f32, y: f32| point(px(x), px(y));
+    let at = |x: f32, y: f32| point(px(x), px(HEIGHT + y));
     driver.paste("[Vexor, Test]");
     driver.settle();
     let name = at(470.0, 78.0);
@@ -449,7 +452,7 @@ fn renames_and_saves_a_fit() {
     driver.search("vexor");
     driver.click(FIRST_ROW, none);
     driver.click(below(1.0), none);
-    driver.click(at(59.0, below(2.2).y.into()), none);
+    driver.click(point(px(59.0), below(2.2).y), none);
     driver.settle();
     driver.screenshot("app-fits");
 }
@@ -457,7 +460,7 @@ fn renames_and_saves_a_fit() {
 /// The top of the row the keys are on, by the colour behind it.
 fn marked(shot: &image::RgbaImage) -> Option<u32> {
     let hover = image::Rgba([0x19, 0x20, 0x24, 0xff]);
-    (LIST - 2..660).find(|&y| *shot.get_pixel(600, 2 * y) == hover)
+    (LIST - 2..HEIGHT as u32 + 660).find(|&y| *shot.get_pixel(600, 2 * y) == hover)
 }
 
 #[test]
@@ -495,7 +498,7 @@ fn walks_the_item_browser_with_the_keys() {
 
     // A click leaves no mark, and the keys go on from its row.
     driver.click(below(1.0), Modifiers::default());
-    driver.move_to(point(px(1200.0), px(600.0)), false);
+    driver.move_to(point(px(1200.0), px(HEIGHT + 600.0)), false);
     assert_eq!(marked(&driver.screenshot("app-keys-clicked")), None);
     keys(&mut driver, &["left", "down"]);
     assert!(marked(&driver.screenshot("app-keys-after-click")).is_some());
@@ -522,7 +525,7 @@ fn launches_and_manages_fighters() {
     let mut driver = Driver::start("fighters");
     driver.settle();
     let none = Modifiers::default();
-    let at = |x: f32, y: f32| point(px(x), px(y));
+    let at = |x: f32, y: f32| point(px(x), px(HEIGHT + y));
     let squadron = |driver: &mut Driver, tube| {
         let (shared, _) = driver.parts();
         driver.cx.update(|cx| shared.session.read(cx).simulation().unwrap().squadron(tube).map(|one| one.quantity))
@@ -639,7 +642,7 @@ fn prices_the_fit() {
     assert_eq!((asked.len(), count), (items.len() - 1, items.len() - 1));
 
     driver.screenshot("app-price");
-    driver.move_to(point(px(1330.0), px(659.0)), false);
+    driver.move_to(point(px(1330.0), px(HEIGHT + 659.0)), false);
     driver.screenshot("app-price-list");
 }
 
@@ -671,7 +674,7 @@ fn mutates_a_module_and_a_drone() {
     let mut driver = Driver::start("mutate");
     driver.settle();
     let none = Modifiers::default();
-    let at = |x: f32, y: f32| point(px(x), px(y));
+    let at = |x: f32, y: f32| point(px(x), px(HEIGHT + y));
     driver.paste("[Drake, Test]\nLarge Shield Extender II");
     driver.settle();
     let slot = at(947.0, 172.0);
@@ -778,7 +781,7 @@ fn says_what_things_do() {
         driver.settle();
         driver.screenshot(name);
     }
-    let at = |x: f32, y: f32| point(px(x), px(y));
+    let at = |x: f32, y: f32| point(px(x), px(HEIGHT + y));
     let elsewhere = at(1200.0, 600.0);
     driver.move_to(elsewhere, false);
     driver.click(at(436.0, 660.0), Modifiers::default());
@@ -810,7 +813,7 @@ fn shows_info_on_things() {
     driver.settle();
     driver.paste("[Vexor, Test]\n\n\n200mm AutoCannon II, Republic Fleet EMP S");
     driver.settle();
-    let at = |x: f32, y: f32| point(px(x), px(y));
+    let at = |x: f32, y: f32| point(px(x), px(HEIGHT + y));
     let slot = driver.on_wheel((-136.9, -194.7));
     driver.move_to(slot, false);
     driver.press(slot, MouseButton::Right, Modifiers::default(), 1);
@@ -860,7 +863,7 @@ fn shows_info_on_things() {
 
     driver.show(Listing::Modules);
     driver.search("damage control ii");
-    driver.click(at(393.0, FIRST_ROW.y.into()), Modifiers::default());
+    driver.click(point(px(393.0), FIRST_ROW.y), Modifiers::default());
     driver.settle();
     driver.screenshot("app-info-browser");
     assert_eq!(informing(&mut driver).map(|(_, subject)| subject), Some(Subject::Type));
@@ -881,7 +884,7 @@ fn tells_the_bonuses_of_a_ship() {
 
     driver.paste("[Rifter, Test]");
     driver.settle();
-    driver.move_to(point(px(427.0), px(78.0)), false);
+    driver.move_to(point(px(427.0), px(HEIGHT + 78.0)), false);
     driver.screenshot("app-bonuses-fit");
 }
 
@@ -893,7 +896,7 @@ fn picks_and_makes_damage_profiles() {
     driver.settle();
     driver.screenshot("app-profile-uniform");
     let none = Modifiers::default();
-    let at = |x: f32, y: f32| point(px(x), px(y));
+    let at = |x: f32, y: f32| point(px(x), px(HEIGHT + y));
     let picker = at(1260.0, TOP + 155.0);
     driver.click(picker, none);
     driver.screenshot("app-profile-menu");
@@ -904,7 +907,8 @@ fn picks_and_makes_damage_profiles() {
     let ehp = |driver: &mut Driver| driver.cx.update(|cx| shared.session.read(cx).shown().unwrap().ship("ehp"));
     let uniform = ehp(&mut driver);
     driver.paste("EM only");
-    driver.click(at(585.0, 371.0), none);
+    // A dialog is in the middle of the whole window.
+    driver.click(at(585.0, 371.0 - HEIGHT / 2.0), none);
     driver.key("ctrl-a");
     driver.paste("900");
     driver.screenshot("app-profile-filled");
@@ -950,7 +954,7 @@ fn works_the_window_with_the_keys() {
     driver.paste("[Vexor, Test]\n\n\n200mm AutoCannon II, Republic Fleet EMP S\n\nDrone Damage Amplifier II x1");
     driver.settle();
     let none = Modifiers::default();
-    let at = |x: f32, y: f32| point(px(x), px(y));
+    let at = |x: f32, y: f32| point(px(x), px(HEIGHT + y));
 
     // A slot which was pressed has the keys: Enter and Space press it again.
     let gun = Slot::High(0);
@@ -1081,14 +1085,14 @@ fn removes_rows_of_a_bay_one_after_the_other() {
     driver.settle();
     driver.paste("[Vexor, Test]\n\nDrone Damage Amplifier II x1\nDamage Control II x1\nStasis Webifier II x1");
     driver.settle();
-    driver.click(point(px(436.0), px(624.0)), Modifiers::default());
+    driver.click(point(px(436.0), px(HEIGHT + 624.0)), Modifiers::default());
     driver.screenshot("remove-rows");
     let (shared, _) = driver.parts();
     let rows = |driver: &mut Driver| {
         driver.cx.update(|cx| shared.session.read(cx).simulation().unwrap().stacks(Slot::Cargo).len())
     };
     // The last row, so the keys go back to the one before.
-    driver.click(point(px(771.0), px(535.0)), Modifiers::default());
+    driver.click(point(px(771.0), px(HEIGHT + 535.0)), Modifiers::default());
     assert_eq!(rows(&mut driver), 2);
     driver.key("enter");
     driver.screenshot("remove-rows-left");
@@ -1123,7 +1127,7 @@ Damage Control II x1";
 #[test]
 fn lays_out_every_size() {
     let none = Modifiers::default();
-    for size in [(1380.0, 694.0), (1835.0, 690.0), (1373.0, 955.0), (1000.0, 600.0), (2560.0, 1300.0)] {
+    for size in [root::SIZE, (1835.0, 690.0), (1373.0, 955.0), (1000.0, 600.0), (2560.0, 1300.0)] {
         let name = |what: &str| format!("layout-{}x{}{what}", size.0, size.1);
         let mut driver = Driver::sized("layout", size);
         driver.settle();
@@ -1192,7 +1196,7 @@ fn lays_out_every_size() {
 #[test]
 fn scrolls_statistics_that_do_not_fit() {
     // The panels scale with the width, so they only run out of height when the window is low for it.
-    for (width, height) in [(1000.0, 600.0), (1380.0, 500.0)] {
+    for (width, height) in [(1000.0, 627.0), (1380.0, 536.0)] {
         // With a price, which stays where it is.
         let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/eve-data");
         let market = Some(Arc::new(HashMap::new()));
@@ -1205,7 +1209,7 @@ fn scrolls_statistics_that_do_not_fit() {
             let name = format!("layout-statistics-{ship}-{width}x{height}");
             let top = driver.screenshot(&name);
             let panel = driver.arrangement().panel;
-            let over = point(px(width - 140.0 * panel), px(300.0));
+            let over = point(px(width - 140.0 * panel), px(300.0 + HEIGHT * panel));
             driver.move_to(over, false);
             driver.scroll(over, -2000.0);
             driver.settle();
@@ -1215,7 +1219,7 @@ fn scrolls_statistics_that_do_not_fit() {
                 image::imageops::crop_imm(shot, x, y, shot.width() - x, height).to_image()
             };
             let all = 2 * height as u32;
-            assert_eq!(part(&top, 0, all) != part(&end, 0, all), height == 500.0, "{ship} at {width}x{height}");
+            assert_eq!(part(&top, 0, all) != part(&end, 0, all), height == 536.0, "{ship} at {width}x{height}");
             // The price stays below what scrolls.
             assert!(part(&top, all - 50, 50) == part(&end, all - 50, 50));
         }
@@ -1227,7 +1231,7 @@ fn opens_the_fit_on_the_website() {
     let clients = Arc::new(Fake::default());
     let mut driver = Driver::online("website", clients.clone());
     driver.settle();
-    let button = point(px(262.0), px(662.0));
+    let button = point(px(262.0), px(HEIGHT + 662.0));
     driver.click(button, Modifiers::default());
     assert!(clients.browsed.lock().unwrap().is_empty());
 
