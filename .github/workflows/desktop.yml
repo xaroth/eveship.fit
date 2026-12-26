@@ -2,7 +2,7 @@ name: Desktop
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/gpui]
     paths: [apps/desktop/**, .github/workflows/desktop.yml]
   pull_request:
     paths: [apps/desktop/**, .github/workflows/desktop.yml]
