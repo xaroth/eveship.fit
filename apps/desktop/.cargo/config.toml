@@ -1,0 +1,3 @@
+# Each test has a GPU device of its own, and Vulkan's loader crashes at times when one closes while another is used.
+[env]
+RUST_TEST_THREADS = "1"
