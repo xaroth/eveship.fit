@@ -168,11 +168,8 @@ Aside from what milestones 3 to 5 still add:
 - The website saves to the browser or to a character; the app only to this computer, so its button says "Save".
 - What needs a login is there, but off: the character, corporation and alliance fits, and the filter on skills.
 - A mutated item is not loaded by its item link.
-- The menu of an item in the item browser has no "Fit Mutated".
 - Context menus cannot be opened with the keyboard, and the repair rate picker is walked with the arrows, not Tab.
-- Shift+Enter does not step the state of a slot back, as Shift and a click do.
 - Tab past the end of an open card or popover goes to the start of the window.
-- Removing a row of a bay with the keyboard does not move on to the next row.
 - The editor of a mutated item and Show Info stay where they opened when the list under them scrolls.
 - The app has no page around the fitting window, so no character menu and no footer.
 

@@ -584,6 +584,7 @@ impl Browser {
         let session = self.shared.session.read(cx);
         let name = session.game().and_then(|game| game.type_name(type_id)).unwrap_or("Unknown").to_owned();
         let has_fit = session.simulation().is_some();
+        let can_mutate = session.game().is_some_and(|game| game.can_mutate(type_id));
         let key = type_id as usize;
         let (hover, fit) = (self.shared.session.clone(), self.shared.session.clone());
         let place = Place::default();
@@ -599,6 +600,12 @@ impl Browser {
                         session.update(cx, |session, cx| session.fit_type(type_id, None, cx));
                     };
                     entries.extend([Entry::Separator, Entry::new("Fit to Ship", fit)]);
+                    if can_mutate {
+                        let session = shared.session.clone();
+                        entries.push(Entry::new("Fit Mutated", move |_, cx| {
+                            session.update(cx, |session, cx| session.fit_mutated(type_id, at, cx));
+                        }));
+                    }
                 }
                 shared.overlays.update(cx, |overlays, cx| overlays.open_menu(event.position, entries, cx));
             }

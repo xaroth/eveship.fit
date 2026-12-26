@@ -1,6 +1,8 @@
 //! What the keys reach, and how it looks while they are on it, as the website's `:focus-visible`.
 
-use gpui::{App, BoxShadow, ElementId, FocusHandle, InteractiveElement, Styled, Window, px, rgb};
+use gpui::{
+    App, BoxShadow, ElementId, FocusHandle, InteractiveElement, KeyDownEvent, Modifiers, Styled, Window, px, rgb,
+};
 
 use crate::theme;
 
@@ -8,6 +10,12 @@ use crate::theme;
 pub fn outline<T: Styled>(style: T) -> T {
     let ring = BoxShadow::new(px(0.0), px(0.0), rgb(theme::TEXT).into()).spread_radius(px(1.0)).inset();
     style.shadow(vec![ring])
+}
+
+/// Whether this is Enter or Space with Shift, which GPUI does not take for a press, and the website does.
+pub fn steps_back(event: &KeyDownEvent) -> bool {
+    let stroke = &event.keystroke;
+    !event.is_held && matches!(stroke.key.as_str(), "enter" | "space") && stroke.modifiers == Modifiers::shift()
 }
 
 pub trait Reach: InteractiveElement + Sized {

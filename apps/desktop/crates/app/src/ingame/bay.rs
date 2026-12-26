@@ -54,11 +54,15 @@ pub struct Bay {
 /// The number of a row, which can be typed in.
 struct Count {
     input: Entity<InputState>,
+    /// Of the button that removes the row.
+    remove: FocusHandle,
     _events: Subscription,
 }
 
 /// What tells a row apart from the others, whatever its number.
 type Row = (i32, Option<i32>);
+/// The count of a row, and where the keys are on its button that removes it.
+type Fields = (Entity<InputState>, FocusHandle);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Surface {
@@ -345,7 +349,7 @@ impl Bay {
     }
 
     /// A field for each row, which keeps up with its number while it is not typed in.
-    fn counts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> HashMap<Row, Entity<InputState>> {
+    fn counts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> HashMap<Row, Fields> {
         let stacks = self.shared.session.read(cx).simulation().map(|current| current.stacks(self.slot));
         let mut counts = HashMap::new();
         for stack in stacks.filter(|_| self.open).into_iter().flatten() {
@@ -371,15 +375,15 @@ impl Bay {
                     });
                     cx.notify();
                 });
-                Count { input, _events: events }
+                Count { input, remove: cx.focus_handle().tab_index(0).tab_stop(true), _events: events }
             });
-            let input = count.read(cx).input.clone();
+            let (input, remove) = (count.read(cx).input.clone(), count.read(cx).remove.clone());
             let number = stack.quantity.to_string();
             let typed = self.typing && input.focus_handle(cx).is_focused(window);
             if !typed && input.read(cx).value() != number {
                 input.update(cx, |input, cx| input.set_value(number, window, cx));
             }
-            counts.insert(row, input);
+            counts.insert(row, (input, remove));
         }
         counts
     }
@@ -387,7 +391,7 @@ impl Bay {
     fn contents(
         &self,
         simulation: &Simulation,
-        counts: &HashMap<Row, Entity<InputState>>,
+        counts: &HashMap<Row, Fields>,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
@@ -425,12 +429,14 @@ impl Bay {
             let most = simulation.character("maxActiveDrones").unwrap_or(0.0);
             div().px(u(8.0)).font_weight(FontWeight::SEMIBOLD).child(format!("Active drones: {active} / {most}"))
         });
-        list.children(drones)
-            .child(div().children(stacks.into_iter().filter_map(|stack| {
-                let count = counts.get(&(stack.type_id, stack.mutated_from))?;
-                Some(self.row(simulation, stack, count, window, cx))
-            })))
-            .child(remove_all)
+        let fields = |stack: &Stack| counts.get(&(stack.type_id, stack.mutated_from));
+        let rows = stacks.iter().enumerate().filter_map(|(index, &stack)| {
+            // As the website, removing a row moves the keys on to the next, else back to the one before.
+            let next = stacks.get(index + 1).or_else(|| stacks.get(index.checked_sub(1)?));
+            let next = next.and_then(fields).map(|(_, remove)| remove.clone());
+            Some(self.row(simulation, stack, fields(&stack)?, next, window, cx))
+        });
+        list.children(drones).child(div().children(rows)).child(remove_all)
     }
 
     fn edit(&mut self, change: impl FnOnce(&Simulation) -> Option<fitting::Fit>, cx: &mut Context<Self>) {
@@ -441,7 +447,8 @@ impl Bay {
         &self,
         simulation: &Simulation,
         stack: Stack,
-        count: &Entity<InputState>,
+        (count, remove_focus): &Fields,
+        next: Option<FocusHandle>,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -531,11 +538,11 @@ impl Bay {
             .child(times);
         let remove = div()
             .id(("remove", key))
-            .tab_index(0)
+            .track_focus(remove_focus)
             .focus_visible(|style| outline(style).opacity(1.0))
             .opacity(0.6)
             .hover(|style| style.opacity(1.0))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.edit(
                     move |current| match mutated_from {
                         Some(_) => with_count(current, bay, stack, 0),
@@ -543,6 +550,12 @@ impl Bay {
                     },
                     cx,
                 );
+                if let Some(next) = &next {
+                    window.focus(next, cx);
+                } else if this.fighters.is_none() {
+                    this.set_open(false, cx);
+                    window.focus(&this.button_focus, cx);
+                }
             }))
             .child(texture("eveicon/system_icons/close_16px", 16.0));
         let fits = self.fits(simulation, stack);

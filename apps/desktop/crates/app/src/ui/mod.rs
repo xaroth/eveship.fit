@@ -15,7 +15,7 @@ use crate::theme;
 
 pub use anchor::{Place, beside, measure};
 pub use button::{action, frame};
-pub use focus::{Reach, keys_within, outline};
+pub use focus::{Reach, keys_within, outline, steps_back};
 pub use icon::{icon, texture, type_icon};
 pub use overlays::{Entry, Overlays};
 pub use tip::{bubble, tip, tip_wide, tip_with};

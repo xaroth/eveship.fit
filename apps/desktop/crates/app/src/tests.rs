@@ -923,6 +923,13 @@ fn works_the_window_with_the_keys() {
     assert!(first != second && second != third);
     driver.key("space");
     assert!(driver.state(gun) != third);
+    // With Shift, a step back.
+    for key in ["shift-enter", "shift-space"] {
+        let at = driver.state(gun);
+        driver.key("enter");
+        driver.key(key);
+        assert_eq!(driver.state(gun), at);
+    }
 
     // Tab moves on, and Shift+Tab back.
     let before = driver.state(gun);
@@ -997,4 +1004,59 @@ fn works_the_window_with_the_keys() {
     driver.screenshot("keys-dialog");
     driver.key("enter");
     assert!(!asks(&mut driver));
+}
+
+#[test]
+fn fits_mutated_from_the_item_browser() {
+    let mut driver = Driver::start("fit-mutated");
+    driver.settle();
+    driver.paste("[Vexor, Test]");
+    driver.settle();
+    let (shared, layout) = driver.parts();
+    for (listing, name) in [(Listing::Modules, "large shield extender ii"), (Listing::Modules, "hammerhead ii")] {
+        driver.show(listing);
+        driver.search(name);
+        driver.press(FIRST_ROW, MouseButton::Right, Modifiers::default(), 1);
+        driver.screenshot("fit-mutated-menu");
+        // The last of the menu.
+        driver.key("up");
+        driver.key("enter");
+        driver.settle();
+        driver.screenshot(&format!("fit-mutated-{name}"));
+        assert!(driver.cx.update(|cx| layout.read(cx).mutating()));
+        driver.key("escape");
+    }
+    let mutated = driver.cx.update(|cx| {
+        let items = &shared.session.read(cx).simulation().unwrap().fit().items;
+        let mut slots: Vec<_> = items.iter().filter(|item| item.mutation.is_some()).map(|item| item.slot).collect();
+        slots.sort_by_key(|&slot| slot != Slot::DroneBay);
+        slots
+    });
+    assert_eq!(mutated, [Slot::DroneBay, Slot::Medium(0)]);
+}
+
+#[test]
+fn removes_rows_of_a_bay_one_after_the_other() {
+    let mut driver = Driver::start("remove-rows");
+    driver.settle();
+    driver.paste("[Vexor, Test]\n\nDrone Damage Amplifier II x1\nDamage Control II x1\nStasis Webifier II x1");
+    driver.settle();
+    driver.click(point(px(436.0), px(624.0)), Modifiers::default());
+    driver.screenshot("remove-rows");
+    let (shared, _) = driver.parts();
+    let rows = |driver: &mut Driver| {
+        driver.cx.update(|cx| shared.session.read(cx).simulation().unwrap().stacks(Slot::Cargo).len())
+    };
+    // The last row, so the keys go back to the one before.
+    driver.click(point(px(771.0), px(535.0)), Modifiers::default());
+    assert_eq!(rows(&mut driver), 2);
+    driver.key("enter");
+    driver.screenshot("remove-rows-left");
+    assert_eq!(rows(&mut driver), 1);
+    driver.key("enter");
+    assert_eq!(rows(&mut driver), 0);
+    // Which closed the bay: its button has the keys, and opens it again.
+    driver.screenshot("remove-rows-closed");
+    driver.key("enter");
+    driver.screenshot("remove-rows-again");
 }

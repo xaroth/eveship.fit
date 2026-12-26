@@ -24,7 +24,7 @@ use crate::{
     layout::Shared,
     textures::Textures,
     theme,
-    ui::{Entry, Reach, bubble, outline, u},
+    ui::{Entry, Reach, bubble, outline, steps_back, u},
 };
 use hull::Hull;
 use pieces::{Action, Piece, Target};
@@ -331,6 +331,11 @@ impl Wheel {
                 .size(px(size * unit))
                 // A slot lights up as under the pointer.
                 .when(!matches!(target, Target::Slot(_)), |key| key.focus_visible(outline))
+                .on_key_down(cx.listener(move |this, event, window, cx| {
+                    if steps_back(event) {
+                        this.act(target, true, window, cx);
+                    }
+                }))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     // Those of the pointer are the wheel's.
                     if matches!(event, ClickEvent::Keyboard(_)) {

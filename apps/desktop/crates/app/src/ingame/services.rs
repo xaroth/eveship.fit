@@ -12,7 +12,7 @@ use super::{
 use crate::{
     layout::Shared,
     textures::{Paint, Source},
-    ui::{Place, Reach, icon, keys_within, measure, outline, texture, tip, tip_with, u},
+    ui::{Place, Reach, icon, keys_within, measure, outline, steps_back, texture, tip, tip_with, u},
 };
 
 /// EVE always draws this many, those the structure does not have as a faint outline.
@@ -87,6 +87,11 @@ impl Services {
                     .reach()
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         slot::press(&this.shared.session, slot, event.modifiers().shift, cx);
+                    }))
+                    .on_key_down(cx.listener(move |this, event, _, cx| {
+                        if steps_back(event) {
+                            slot::press(&this.shared.session, slot, true, cx);
+                        }
                     }))
                     .on_mouse_down(
                         MouseButton::Right,

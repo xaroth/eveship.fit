@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use fitting::{Character, Fit, Game, History, Simulation, Slot, Subject};
+use fitting::{Character, Fit, Game, History, RollKind, Simulation, Slot, Subject};
 use gpui::{Bounds, Context, EventEmitter, Pixels, SharedString, Task};
 
 use crate::{damage_profiles::DamageProfiles, data::Data, saved::Saved, textures};
@@ -249,6 +249,24 @@ impl Session {
     /// As `fit_stored`, with a mutated item.
     pub fn fit_item(&mut self, at: usize, type_id: i32, target: Option<Slot>, keep: bool, cx: &mut Context<Self>) {
         self.fit_or_tell(type_id, |current| current.with_bay_item(at, target, keep), cx);
+    }
+
+    /// Fits a type as the mutation at the base values, and asks for the window to mutate it in, beside `anchor`.
+    pub fn fit_mutated(&mut self, type_id: i32, anchor: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self.refusal(type_id).is_some() {
+            return self.tell_refusal(type_id, cx);
+        }
+        let Some(current) = &self.current else { return };
+        let game = current.game();
+        let Some(&mutaplasmid) = game.mutaplasmids_of(type_id).first() else { return };
+        let roll = game.roll_mutation(type_id, mutaplasmid, RollKind::Base);
+        let Some((fit, at)) = current.with_mutated(&roll, None) else { return };
+        let target = match fit.items[at].slot {
+            Slot::DroneBay => Mutating::Drones(type_id),
+            slot => Mutating::Slot(slot),
+        };
+        self.edit(|_| Some(fit), cx);
+        cx.emit(Mutate { target, anchor, left: false });
     }
 
     /// Says why a type does not fit, until told `None`.
